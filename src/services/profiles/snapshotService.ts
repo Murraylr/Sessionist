@@ -6,11 +6,16 @@
 import type { Snapshot, SwitchResult } from '@/types/models';
 import { NotImplementedError } from '@/lib/result';
 
-/** Snapshot current supported state for an origin/domain scope. */
+/**
+ * Snapshot current supported state for an origin/domain scope. `domainScope`
+ * lets a multi-domain pre-switch snapshot capture cookies across every origin
+ * the profile spans (so recovery is complete), not just the active origin.
+ */
 export async function takeSnapshot(
   _origin: string,
   _tabId: number,
   _reason: string,
+  _domainScope?: string[],
 ): Promise<Snapshot> {
   throw new NotImplementedError('profiles/snapshot.takeSnapshot');
 }

@@ -21,3 +21,12 @@ export async function isPassphraseSet(): Promise<boolean> {
 export function isUnlocked(): boolean {
   throw new NotImplementedError('crypto/keyManager.isUnlocked');
 }
+
+/**
+ * Test seam: clear any in-memory key cache so the next getOrCreateDataKey()
+ * reloads from storage. Lets tests prove the key is actually persisted (not just
+ * memoized). The real implementation wires this to its module cache.
+ */
+export function _resetCacheForTesting(): void {
+  // no-op until implemented; see contract in tests/CONTRACTS.md §6.
+}

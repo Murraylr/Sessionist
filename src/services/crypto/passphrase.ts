@@ -22,3 +22,11 @@ export async function setPassphrase(_passphrase: string): Promise<void> {
 export async function unlockWithPassphrase(_passphrase: string): Promise<boolean> {
   throw new NotImplementedError('crypto/passphrase.unlockWithPassphrase');
 }
+
+/**
+ * Test seam: clear in-memory unlocked-key state so locked/unlocked behaviour can
+ * be exercised deterministically across cases. Real impl wires its module cache.
+ */
+export function _resetCacheForTesting(): void {
+  // no-op until implemented.
+}

@@ -25,8 +25,13 @@ export async function startCheckout(): Promise<{ checkoutUrl: string }> {
   throw new NotImplementedError('licensing/entitlement.startCheckout');
 }
 
+/** Pure predicate: which tiers unlock paid features. */
+export function isPaidTier(tier: Entitlement['tier']): boolean {
+  return tier === 'pro' || tier === 'team';
+}
+
 /** Convenience gate used by UI/services. */
 export async function hasPro(): Promise<boolean> {
   const e = await getEntitlement().catch(() => FREE);
-  return e.tier === 'pro' || e.tier === 'team';
+  return isPaidTier(e.tier);
 }
