@@ -3,8 +3,6 @@
  * WebCrypto AES-GCM only — no third-party crypto, no remote code (PRD §14.2).
  */
 
-import { NotImplementedError } from '@/lib/result';
-
 export interface EncryptedBlob {
   /** Format version, so the on-disk shape can evolve. */
   v: 1;
@@ -19,25 +17,55 @@ export interface EncryptedBlob {
   iv: Uint8Array;
 }
 
+const enc = new TextEncoder();
+
 /**
  * Encrypt a JSON-serializable value. `aad` (Additional Authenticated Data, e.g.
  * the record id) binds the blob to its record so it cannot be swapped between
  * records undetected.
  */
 export async function encryptJson(
-  _key: CryptoKey,
-  _keyId: string,
-  _value: unknown,
-  _aad?: string,
+  key: CryptoKey,
+  keyId: string,
+  value: unknown,
+  aad?: string,
 ): Promise<EncryptedBlob> {
-  // TODO: JSON.stringify -> TextEncoder -> crypto.subtle.encrypt (AES-GCM, additionalData=aad).
-  throw new NotImplementedError('crypto/encryption.encryptJson');
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = enc.encode(JSON.stringify(value));
+  const params: AesGcmParams = { name: 'AES-GCM', iv };
+  if (aad !== undefined) {
+    params.additionalData = enc.encode(aad);
+  }
+  const ciphertext = await globalThis.crypto.subtle.encrypt(params, key, plaintext);
+  return { v: 1, alg: 'AES-GCM', keyId, ciphertext, iv };
 }
 
 export async function decryptJson<T>(
-  _key: CryptoKey,
-  _blob: EncryptedBlob,
-  _aad?: string,
+  key: CryptoKey,
+  blob: EncryptedBlob,
+  aad?: string,
 ): Promise<T> {
-  throw new NotImplementedError('crypto/encryption.decryptJson');
+  // Defensive guard: fail closed with a clear error rather than passing
+  // corrupted data to crypto.subtle.decrypt.
+  const ctTag = Object.prototype.toString.call(blob.ciphertext);
+  const isBuffer =
+    ctTag === '[object ArrayBuffer]' ||
+    ArrayBuffer.isView(blob.ciphertext);
+  if (!isBuffer) {
+    throw new Error(
+      `decryptJson: blob.ciphertext must be an ArrayBuffer or ArrayBufferView, got ${ctTag}`,
+    );
+  }
+  if (!(blob.iv instanceof Uint8Array) || blob.iv.byteLength !== 12) {
+    throw new Error(
+      `decryptJson: blob.iv must be a 12-byte Uint8Array (AES-GCM 96-bit IV), got byteLength=${(blob.iv as Uint8Array | undefined)?.byteLength ?? 'n/a'}`,
+    );
+  }
+
+  const params: AesGcmParams = { name: 'AES-GCM', iv: blob.iv };
+  if (aad !== undefined) {
+    params.additionalData = enc.encode(aad);
+  }
+  const plaintext = await globalThis.crypto.subtle.decrypt(params, key, blob.ciphertext);
+  return JSON.parse(new TextDecoder().decode(plaintext)) as T;
 }
