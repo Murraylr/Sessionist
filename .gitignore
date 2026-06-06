@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# WXT build output
+.wxt/
+.output/
+stats.html
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# .NET backend
+backend/**/bin/
+backend/**/obj/
+
+# Cloudflare worker
+worker/node_modules/
+worker/.wrangler/
