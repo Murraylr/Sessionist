@@ -6,6 +6,11 @@ node_modules/
 .output/
 stats.html
 
+# Playwright
+playwright-report/
+test-results/
+.playwright/
+
 # Env / secrets
 .env
 .env.*
