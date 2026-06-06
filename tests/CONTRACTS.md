@@ -190,6 +190,11 @@ tier cannot grant pro).
 - `profileRepository.saveProfile` encrypts the blob before it reaches storage
   (no plaintext cookie/localStorage values appear in the persisted bytes),
   tracks `sizeBytes`, and round-trips via `getProfile`. Snapshots likewise.
+- Storage quota (§13.4): `estimateSizeBytes(profile)` is the UTF-8 byte length of
+  the serialized profile. `quotaStatus(profile)` returns `'ok'` (≤1MB), `'warn'`
+  (>`PROFILE_WARN_BYTES` 1MB), or `'over'` (>`PROFILE_MAX_BYTES` 5MB). `saveProfile`
+  throws a `UserFacingError` when status is `'over'` (refuses to persist), warns
+  but saves at `'warn'`.
 - `shouldPromptUpsell()` reads `settings.freeProfileLimit` (default 3) and
   returns true once the saved profile count reaches it, false below; switching is
   never gated. Tests patch `freeProfileLimit` to verify it's the tunable used.
