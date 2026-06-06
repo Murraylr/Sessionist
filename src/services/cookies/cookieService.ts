@@ -32,3 +32,20 @@ export async function deleteCookie(
 export async function deleteAllForSite(_origin: string): Promise<number> {
   throw new NotImplementedError('cookies/cookieService.deleteAllForSite');
 }
+
+/**
+ * Protect a cookie from Sessionist delete operations (PRD §9.1). Persists the
+ * lock to chrome.storage.local under `lockedCookies` as {name,domain,path}.
+ */
+export async function lockCookie(
+  _cookie: Pick<CookieRecord, 'name' | 'domain' | 'path'>,
+): Promise<void> {
+  throw new NotImplementedError('cookies/cookieService.lockCookie');
+}
+
+/** Remove a cookie's protection. */
+export async function unlockCookie(
+  _cookie: Pick<CookieRecord, 'name' | 'domain' | 'path'>,
+): Promise<void> {
+  throw new NotImplementedError('cookies/cookieService.unlockCookie');
+}

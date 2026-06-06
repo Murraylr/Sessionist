@@ -107,6 +107,11 @@ export function ProfilesView() {
                 <p className="text-xs text-gray-500 truncate">
                   {p.origin} · {p.environment ?? 'other'} · {p.tags.join(', ') || 'no tags'}
                 </p>
+                {p.unsupportedStores && p.unsupportedStores.length > 0 && (
+                  <p className="text-xs text-amber-700 dark:text-amber-400 mt-0.5">
+                    ⚠ Not captured: {p.unsupportedStores.map((s) => s.store).join(', ')}
+                  </p>
+                )}
               </div>
               <div className="flex gap-1">
                 <Button variant="primary" onClick={() => doSwitch(p.id, false)}>

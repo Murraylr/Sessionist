@@ -4,12 +4,13 @@
  * Copy-to-clipboard + download, with redaction warnings before sharing secrets.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Panel, Button, Empty, ProBadge } from '@/ui/components/primitives';
 import { useBackground } from '@/ui/hooks/useBackground';
 import { useStore } from '@/state/store';
 import { trackAsync } from '@/services/telemetry/telemetry';
 import { copyToClipboard, downloadText } from '@/lib/clipboard';
+import { scanForSecrets, type RedactionWarning } from '@/services/export/redaction';
 
 type Target = 'playwright' | 'puppeteer' | 'selenium' | 'curl';
 
@@ -27,6 +28,18 @@ export function ExportView() {
   const [output, setOutput] = useState<string>('');
 
   const isPro = entitlement?.tier === 'pro' || entitlement?.tier === 'team';
+
+  // Per-field redaction warnings for the selected profile (PRD §9.3). Computed
+  // defensively so a not-yet-implemented scanner can't crash the view.
+  const warnings: RedactionWarning[] = useMemo(() => {
+    const profile = profiles.find((p) => p.id === selected);
+    if (!profile) return [];
+    try {
+      return scanForSecrets(profile);
+    } catch {
+      return [];
+    }
+  }, [profiles, selected]);
 
   useEffect(() => {
     call({ type: 'profiles/list' }).then((p) => {
@@ -102,6 +115,19 @@ export function ExportView() {
       <p className="text-xs text-amber-700 dark:text-amber-400 mb-2">
         ⚠ Exports contain real session secrets. Don't paste them where others can read them.
       </p>
+
+      {warnings.length > 0 && (
+        <ul
+          aria-label="Redaction warnings"
+          className="text-xs text-amber-700 dark:text-amber-400 mb-2 list-disc pl-4"
+        >
+          {warnings.map((w, i) => (
+            <li key={`${w.field}-${i}`}>
+              {w.field}: {w.reason}
+            </li>
+          ))}
+        </ul>
+      )}
 
       <div className="flex gap-2 mb-2">
         <Button onClick={() => output && copyToClipboard(output)} disabled={!output}>

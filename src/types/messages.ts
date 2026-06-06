@@ -23,6 +23,8 @@ export type BgRequest =
       cookie: Pick<CookieRecord, 'name' | 'domain' | 'path' | 'partitionKey' | 'storeId'>;
     }
   | { type: 'cookies/deleteAll'; origin: string }
+  | { type: 'cookies/lock'; cookie: Pick<CookieRecord, 'name' | 'domain' | 'path'> }
+  | { type: 'cookies/unlock'; cookie: Pick<CookieRecord, 'name' | 'domain' | 'path'> }
   | { type: 'cookies/import'; json: string }
   | { type: 'cookies/export'; origin: string }
   // Profiles
@@ -58,6 +60,8 @@ export interface BgResponseMap {
   'cookies/set': void;
   'cookies/delete': void;
   'cookies/deleteAll': number;
+  'cookies/lock': void;
+  'cookies/unlock': void;
   'cookies/import': CookieRecord[];
   'cookies/export': string;
   'profiles/list': Profile[];

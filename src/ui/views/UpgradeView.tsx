@@ -9,7 +9,8 @@ import { useBackground } from '@/ui/hooks/useBackground';
 import { trackAsync } from '@/services/telemetry/telemetry';
 
 const PRO_FEATURES = [
-  'Unlimited session profiles',
+  // §19 wording: never claim "unlimited" without a storage/quota qualifier.
+  'Unlimited profiles (subject to local storage)',
   'Project / environment profile sets',
   'Bulk export & saved export presets',
   'Puppeteer / Selenium / cURL exports',

@@ -128,17 +128,33 @@ export function CookieEditorView() {
                   {c.path}
                 </p>
               </button>
-              <Button
-                variant="danger"
-                aria-label={`Delete cookie ${c.name}`}
-                onClick={async () => {
-                  await call({ type: 'cookies/delete', cookie: c });
-                  refresh();
-                }}
-                disabled={c.locked}
-              >
-                {c.locked ? 'Locked' : 'Delete'}
-              </Button>
+              <div className="flex gap-1">
+                <Button
+                  aria-label={`${c.locked ? 'Unlock' : 'Lock'} cookie ${c.name}`}
+                  aria-pressed={!!c.locked}
+                  onClick={async () => {
+                    await call(
+                      c.locked
+                        ? { type: 'cookies/unlock', cookie: c }
+                        : { type: 'cookies/lock', cookie: c },
+                    );
+                    refresh();
+                  }}
+                >
+                  {c.locked ? '🔒' : '🔓'}
+                </Button>
+                <Button
+                  variant="danger"
+                  aria-label={`Delete cookie ${c.name}`}
+                  onClick={async () => {
+                    await call({ type: 'cookies/delete', cookie: c });
+                    refresh();
+                  }}
+                  disabled={c.locked}
+                >
+                  {c.locked ? 'Locked' : 'Delete'}
+                </Button>
+              </div>
             </li>
           ))}
         </ul>
@@ -192,6 +208,29 @@ function CookieForm({
       <Field label="Value" value={draft.value} onChange={(v) => set({ value: v })} />
       <Field label="Domain" value={draft.domain} onChange={(v) => set({ domain: v })} />
       <Field label="Path" value={draft.path} onChange={(v) => set({ path: v })} />
+      <label className="block text-sm">
+        SameSite
+        <select
+          value={draft.sameSite}
+          onChange={(e) => set({ sameSite: e.target.value as CookieRecord['sameSite'] })}
+          className="block w-full mt-0.5 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-transparent"
+        >
+          <option value="no_restriction">no_restriction</option>
+          <option value="lax">lax</option>
+          <option value="strict">strict</option>
+          <option value="unspecified">unspecified</option>
+        </select>
+      </label>
+      <label className="block text-sm">
+        Expiry (Unix seconds, blank = session)
+        <input
+          value={draft.expirationDate ?? ''}
+          onChange={(e) =>
+            set({ expirationDate: e.target.value ? Number(e.target.value) : undefined })
+          }
+          className="block w-full mt-0.5 px-2 py-1 rounded border border-gray-300 dark:border-gray-600 bg-transparent"
+        />
+      </label>
       <div className="flex gap-4 text-sm">
         <label className="flex items-center gap-1">
           <input

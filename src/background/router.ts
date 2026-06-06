@@ -45,6 +45,8 @@ const handlers: Handlers = {
   'cookies/set': (req) => cookies.setCookie(req.cookie),
   'cookies/delete': (req) => cookies.deleteCookie(req.cookie),
   'cookies/deleteAll': (req) => cookies.deleteAllForSite(req.origin),
+  'cookies/lock': (req) => cookies.lockCookie(req.cookie),
+  'cookies/unlock': (req) => cookies.unlockCookie(req.cookie),
   'cookies/import': (req) => cookieIO.importCookies(req.json),
   'cookies/export': async (req) => cookieIO.exportCookies(await cookies.listCookies(req.origin)),
 
