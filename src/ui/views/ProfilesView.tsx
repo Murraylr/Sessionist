@@ -35,7 +35,10 @@ export function ProfilesView() {
   const submitCapture = async () => {
     if (activeTabId == null || !name.trim()) return;
     const saved = await call({ type: 'profiles/capture', name: name.trim(), tabId: activeTabId });
-    if (saved) trackAsync('profile_saved');
+    // On failure, keep the error visible and the form open — do NOT refresh,
+    // which would clear the error via a sibling success (PRD §9.8 explicit errors).
+    if (!saved) return;
+    trackAsync('profile_saved');
     setName('');
     setCapturing(false);
     refresh();
