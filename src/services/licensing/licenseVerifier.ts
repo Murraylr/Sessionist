@@ -14,7 +14,6 @@
  */
 
 import type { Entitlement } from '@/types/models';
-import { NotImplementedError } from '@/lib/result';
 
 // Public key (base64, raw/SPKI) used to verify license signatures. Defaults to
 // the value baked in at build time; `setLicensePublicKey` is the seam used by
@@ -31,10 +30,99 @@ export function getLicensePublicKey(): string {
 }
 
 /** Verify an Ed25519-signed license key and decode its entitlement payload. */
-export async function verifyLicenseKey(_licenseKey: string): Promise<Entitlement | null> {
-  // TODO: split on '.', base64url-decode payload + signature, crypto.subtle.verify
-  // with the imported Ed25519 public key (publicKeyBase64); return the entitlement
-  // (or null on bad signature / expired validUntil).
-  void publicKeyBase64;
-  throw new NotImplementedError('licensing/verifier.verifyLicenseKey');
+export async function verifyLicenseKey(licenseKey: string): Promise<Entitlement | null> {
+  try {
+    // 1. Split into exactly two segments
+    const parts = licenseKey.split('.');
+    if (parts.length !== 2) return null;
+
+    const [payloadB64u, sigB64u] = parts;
+    if (!payloadB64u || !sigB64u) return null;
+
+    // 2. Decode payload bytes (base64url)
+    let payloadBytes: Uint8Array;
+    let sigBytes: Uint8Array;
+    try {
+      payloadBytes = new Uint8Array(Buffer.from(payloadB64u, 'base64url'));
+      sigBytes = new Uint8Array(Buffer.from(sigB64u, 'base64url'));
+    } catch {
+      return null;
+    }
+
+    // 3. Validate base64url strictness: reject standard base64 with +, /, = characters
+    if (/[+/=]/.test(sigB64u) || /[+/=]/.test(payloadB64u)) return null;
+
+    // 4. Signature must be exactly 64 bytes for Ed25519
+    if (sigBytes.length !== 64) return null;
+
+    // 5. Parse the payload JSON
+    let payload: Record<string, unknown>;
+    try {
+      const json = new TextDecoder().decode(payloadBytes);
+      const parsed = JSON.parse(json);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      payload = parsed as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+
+    // 6. Validate tier field — must be 'pro'
+    if (payload['tier'] !== 'pro') return null;
+
+    // 7. Import the public key (base64 standard of raw 32-byte Ed25519 key)
+    if (!publicKeyBase64) return null;
+    let rawPubBytes: Uint8Array;
+    try {
+      rawPubBytes = new Uint8Array(Buffer.from(publicKeyBase64, 'base64'));
+    } catch {
+      return null;
+    }
+    if (rawPubBytes.length !== 32) return null;
+
+    let pubKey: CryptoKey;
+    try {
+      pubKey = await crypto.subtle.importKey(
+        'raw',
+        rawPubBytes,
+        { name: 'Ed25519' },
+        false,
+        ['verify'],
+      );
+    } catch {
+      return null;
+    }
+
+    // 8. Verify the Ed25519 signature over the UTF-8 payload bytes (not the base64url string)
+    let valid: boolean;
+    try {
+      valid = await crypto.subtle.verify('Ed25519', pubKey, sigBytes, payloadBytes);
+    } catch {
+      return null;
+    }
+    if (!valid) return null;
+
+    // 9. Check expiry — validUntil must be in the future if present
+    const validUntil = payload['validUntil'];
+    if (validUntil !== undefined) {
+      if (typeof validUntil !== 'string') return null;
+      const expiry = new Date(validUntil).getTime();
+      if (isNaN(expiry) || expiry <= Date.now()) return null;
+    }
+
+    // 10. Build and return the Entitlement (strip payload-only fields like issuedAt)
+    const subjectId = payload['subjectId'];
+    if (typeof subjectId !== 'string') return null;
+
+    const entitlement: Entitlement = {
+      subjectId,
+      tier: 'pro',
+    };
+    if (validUntil !== undefined) {
+      entitlement.validUntil = validUntil as string;
+    }
+
+    return entitlement;
+  } catch {
+    return null;
+  }
 }
