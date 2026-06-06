@@ -53,10 +53,20 @@ async function handleStripeWebhook(_request: Request, _env: Env): Promise<Respon
   return json({ error: 'not_implemented', endpoint: 'webhook' }, 501);
 }
 
-/** Sign an entitlement payload into a portable, offline-verifiable key. */
+/**
+ * Sign an entitlement payload into a portable, offline-verifiable key
+ * (tests/CONTRACTS.md §7): base64url(JSON payload).base64url(ed25519 signature).
+ */
+export interface LicensePayload {
+  subjectId: string;
+  tier: 'pro';
+  issuedAt: string;
+  validUntil?: string;
+}
+
 export async function mintLicenseKey(
   _signingKeyPkcs8Base64: string,
-  _payload: { subjectId: string; tier: 'pro'; issuedAt: string },
+  _payload: LicensePayload,
 ): Promise<string> {
   // TODO: crypto.subtle.importKey('pkcs8', ...Ed25519) + sign(payload).
   throw new Error('not_implemented: mintLicenseKey');

@@ -18,9 +18,12 @@ export async function setCookie(_cookie: CookieRecord): Promise<void> {
   throw new NotImplementedError('cookies/cookieService.setCookie');
 }
 
-/** Delete a single cookie unless it is locked (PRD §9.1 protect/lock). */
+/**
+ * Delete a single cookie unless it is locked (PRD §9.1 protect/lock). The target
+ * includes partitionKey/storeId so CHIPS-partitioned cookies are addressable.
+ */
 export async function deleteCookie(
-  _cookie: Pick<CookieRecord, 'name' | 'domain' | 'path'>,
+  _cookie: Pick<CookieRecord, 'name' | 'domain' | 'path' | 'partitionKey' | 'storeId'>,
 ): Promise<void> {
   throw new NotImplementedError('cookies/cookieService.deleteCookie');
 }

@@ -9,6 +9,7 @@ import { Panel, Button, Empty, ProBadge } from '@/ui/components/primitives';
 import { useBackground } from '@/ui/hooks/useBackground';
 import { useStore } from '@/state/store';
 import { trackAsync } from '@/services/telemetry/telemetry';
+import { copyToClipboard, downloadText } from '@/lib/clipboard';
 
 type Target = 'playwright' | 'puppeteer' | 'selenium' | 'curl';
 
@@ -54,15 +55,6 @@ export function ExportView() {
       res = await call({ type: 'export/selenium', profileId: selected, lang: 'python' });
     if (target === 'curl') res = await call({ type: 'export/curl', profileId: selected });
     setOutput(res ?? '');
-  };
-
-  const downloadText = (filename: string, text: string) => {
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
   };
 
   if (profiles.length === 0) {
@@ -112,7 +104,7 @@ export function ExportView() {
       </p>
 
       <div className="flex gap-2 mb-2">
-        <Button onClick={() => output && navigator.clipboard.writeText(output)} disabled={!output}>
+        <Button onClick={() => output && copyToClipboard(output)} disabled={!output}>
           Copy
         </Button>
         <Button onClick={() => downloadText('sessionist-export.txt', output)} disabled={!output}>

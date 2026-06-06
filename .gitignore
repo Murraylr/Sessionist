@@ -11,6 +11,9 @@ stats.html
 .env.*
 !.env.example
 
+# Agent worktrees / local tooling
+.claude/
+
 # Editor / OS
 .vscode/
 .idea/
