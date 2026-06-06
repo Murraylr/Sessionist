@@ -12,6 +12,12 @@
  *  - Decrypting with the WRONG key rejects.
  *  - Decrypting with a DIFFERENT aad than used to encrypt rejects (AAD binding).
  *  - Decrypting with the SAME aad as used to encrypt succeeds.
+ *
+ * HARDENING notes:
+ *  - ciphertext instanceof ArrayBuffer fails in jsdom due to cross-realm ArrayBuffer.
+ *    We use Object.prototype.toString.call() instead, which is realm-agnostic.
+ *  - IV uniqueness: compare full hex-encoded bytes (not just byteLength).
+ *  - AAD binding: encrypt with 'A', decrypt with 'B' rejects; decrypt with 'A' succeeds.
  */
 
 import { describe, it, expect, beforeAll } from 'vitest';
@@ -44,6 +50,9 @@ describe('encryption.encryptJson / decryptJson', () => {
 
   // -------------------------------------------------------------------------
   // EncryptedBlob shape
+  // HARDENED: Use Object.prototype.toString.call() for cross-realm ArrayBuffer check.
+  // The Node WebCrypto and jsdom have different ArrayBuffer realms, so
+  // `instanceof ArrayBuffer` fails even for real ArrayBuffers.
   // -------------------------------------------------------------------------
 
   it('returns a blob with v:1, alg:AES-GCM, keyId, ciphertext, iv', async () => {
@@ -52,7 +61,9 @@ describe('encryption.encryptJson / decryptJson', () => {
     expect(blob.v).toBe(1);
     expect(blob.alg).toBe('AES-GCM');
     expect(blob.keyId).toBe(KEY_ID);
-    expect(blob.ciphertext).toBeInstanceOf(ArrayBuffer);
+    // Cross-realm safe check: Object.prototype.toString works across realms
+    expect(Object.prototype.toString.call(blob.ciphertext)).toBe('[object ArrayBuffer]');
+    expect(blob.ciphertext.byteLength).toBeGreaterThan(0);
     expect(blob.iv).toBeInstanceOf(Uint8Array);
   });
 
@@ -63,6 +74,8 @@ describe('encryption.encryptJson / decryptJson', () => {
 
   it('ciphertext is non-empty for a non-trivial value', async () => {
     const blob = await encryptJson(key, KEY_ID, { data: 'some data' });
+    // Cross-realm safe check
+    expect(Object.prototype.toString.call(blob.ciphertext)).toBe('[object ArrayBuffer]');
     expect(blob.ciphertext.byteLength).toBeGreaterThan(0);
   });
 
@@ -133,7 +146,8 @@ describe('encryption.encryptJson / decryptJson', () => {
   });
 
   // -------------------------------------------------------------------------
-  // Random IV: two encryptions of the same value produce different iv/ciphertext
+  // Random IV: two encryptions of the same value produce different iv/ciphertext.
+  // HARDENED: Compare full IV bytes as hex, not just byteLength.
   // -------------------------------------------------------------------------
 
   it('produces a different IV each call for the same value', async () => {
@@ -141,10 +155,18 @@ describe('encryption.encryptJson / decryptJson', () => {
     const blob1 = await encryptJson(key, KEY_ID, value);
     const blob2 = await encryptJson(key, KEY_ID, value);
 
-    // IVs must differ (astronomically unlikely they are equal with random 96-bit)
-    expect(Buffer.from(blob1.iv).toString('hex')).not.toBe(
-      Buffer.from(blob2.iv).toString('hex'),
-    );
+    // IVs must differ — compare full 12-byte sequences (hex-encoded), not just length.
+    // A buggy implementation that reuses a counter or static IV will fail here.
+    const hex1 = Array.from(blob1.iv)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const hex2 = Array.from(blob2.iv)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    expect(hex1).not.toBe(hex2);
+    // Both should be 12 bytes
+    expect(blob1.iv.byteLength).toBe(12);
+    expect(blob2.iv.byteLength).toBe(12);
   });
 
   it('produces different ciphertext each call for the same value (random IV)', async () => {
@@ -178,7 +200,9 @@ describe('encryption.encryptJson / decryptJson', () => {
   });
 
   // -------------------------------------------------------------------------
-  // AAD binding
+  // AAD binding — HARDENED: explicitly test all four combinations.
+  // A correct implementation uses additionalData in AES-GCM; a buggy one that
+  // ignores aad will fail the rejection tests.
   // -------------------------------------------------------------------------
 
   it('round-trips when the same aad is provided to both encrypt and decrypt', async () => {
@@ -196,6 +220,8 @@ describe('encryption.encryptJson / decryptJson', () => {
   });
 
   it('rejects when a different aad is provided on decrypt', async () => {
+    // Encrypt with 'A', decrypt with 'B' — the GCM tag covers the AAD,
+    // so a wrong AAD must cause authentication failure.
     const blob = await encryptJson(key, KEY_ID, { x: 1 }, 'correct-aad');
     await expect(decryptJson(key, blob, 'wrong-aad')).rejects.toThrow();
   });
@@ -216,7 +242,9 @@ describe('encryption.encryptJson / decryptJson', () => {
   });
 
   // -------------------------------------------------------------------------
-  // keyId is stored in the blob (for rotation / migration)
+  // keyId: stored on blob, reflects key used; wrong-key decrypt rejects.
+  // ADDED GAP: proves keyId is metadata (stored literally), and that
+  // AES-GCM tag enforcement catches key mismatch even if keyId matches.
   // -------------------------------------------------------------------------
 
   it('stores the keyId string in the blob unmodified', async () => {
@@ -225,6 +253,30 @@ describe('encryption.encryptJson / decryptJson', () => {
 
     const blob2 = await encryptJson(key, 'passphrase-derived-key', {});
     expect(blob2.keyId).toBe('passphrase-derived-key');
+  });
+
+  it('keyId on blob reflects the key used at encrypt time', async () => {
+    const keyIdA = 'key-id-alpha';
+    const keyIdB = 'key-id-beta';
+    const blobA = await encryptJson(key, keyIdA, { data: 1 });
+    const blobB = await encryptJson(key, keyIdB, { data: 2 });
+
+    expect(blobA.keyId).toBe(keyIdA);
+    expect(blobB.keyId).toBe(keyIdB);
+  });
+
+  it('decrypt of a blob with the wrong key rejects even when keyId matches (GCM tag enforcement)', async () => {
+    // Construct a blob where keyId matches but the actual key is different.
+    // This proves keyId is only metadata — the GCM authentication tag is the real guard.
+    const rightKey = await makeKey();
+    const wrongKey = await makeKey();
+    const sharedKeyId = 'shared-key-id';
+
+    const blob = await encryptJson(rightKey, sharedKeyId, { sensitive: 'data' });
+    // blob.keyId === sharedKeyId, but wrongKey has different material
+    expect(blob.keyId).toBe(sharedKeyId);
+    // GCM tag must reject the wrong key regardless of matching keyId
+    await expect(decryptJson(wrongKey, blob)).rejects.toThrow();
   });
 
   // -------------------------------------------------------------------------

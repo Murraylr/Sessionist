@@ -16,10 +16,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { control } from '../harness/fakeChrome';
 
-import {
-  backgroundMessageListener,
-  sanitizeError,
-} from '@/background/messageHandler';
+import { backgroundMessageListener, sanitizeError } from '@/background/messageHandler';
 import { NotImplementedError, UserFacingError } from '@/lib/result';
 
 // ── helpers ────────────────────────────────────────────────────────────────
@@ -141,11 +138,7 @@ describe('sanitizeError', () => {
 describe('backgroundMessageListener — sender validation', () => {
   it('ignores messages from a foreign sender (returns false, no sendResponse)', async () => {
     const sendResponse = vi.fn();
-    const kept = backgroundMessageListener(
-      { type: 'settings/get' },
-      foreignSender(),
-      sendResponse,
-    );
+    const kept = backgroundMessageListener({ type: 'settings/get' }, foreignSender(), sendResponse);
     expect(kept).toBe(false);
     // Give async tasks a chance to run; sendResponse must not be called.
     await new Promise((r) => setTimeout(r, 10));
@@ -221,11 +214,7 @@ describe('backgroundMessageListener — message shape validation', () => {
 
 describe('backgroundMessageListener — valid message dispatching', () => {
   it('returns true (keeps channel open) for a valid own-sender message', () => {
-    const kept = backgroundMessageListener(
-      { type: 'settings/get' },
-      ownSender(),
-      vi.fn(),
-    );
+    const kept = backgroundMessageListener({ type: 'settings/get' }, ownSender(), vi.fn());
     expect(kept).toBe(true);
   });
 
@@ -238,14 +227,14 @@ describe('backgroundMessageListener — valid message dispatching', () => {
   it('success path: wraps value in { ok: true, value }', async () => {
     // settings/get is implemented; seed a known setting value.
     control.seedStorage({ settings: { telemetryOptIn: false, theme: 'dark' } });
-    const response = await invoke({ type: 'settings/get' }) as { ok: boolean; value: unknown };
+    const response = (await invoke({ type: 'settings/get' })) as { ok: boolean; value: unknown };
     expect(response.ok).toBe(true);
     expect((response.value as Record<string, unknown>)?.theme).toBe('dark');
   });
 
   it('failure path: stub service → { ok: false, error: string }', async () => {
     // cookies/list is a stub (throws NotImplementedError); error must be wrapped.
-    const response = await invoke({ type: 'cookies/list', origin: 'https://example.com' }) as {
+    const response = (await invoke({ type: 'cookies/list', origin: 'https://example.com' })) as {
       ok: boolean;
       error: string;
     };
@@ -255,10 +244,10 @@ describe('backgroundMessageListener — valid message dispatching', () => {
   });
 
   it('error string from a stub does NOT contain raw internal detail beyond NotImplementedError message', async () => {
-    const response = await invoke({
+    const response = (await invoke({
       type: 'cookies/list',
       origin: 'https://secret.bank.com',
-    }) as { ok: boolean; error: string };
+    })) as { ok: boolean; error: string };
     expect(response.ok).toBe(false);
     // The error may contain "NotImplementedError" but must not contain the origin.
     expect(response.error).not.toContain('secret.bank.com');
@@ -276,7 +265,7 @@ describe('backgroundMessageListener — chrome.runtime.sendMessage integration',
 
   it('fakeChrome.runtime.sendMessage routes to the listener', async () => {
     control.seedStorage({ settings: { telemetryOptIn: true, theme: 'system' } });
-    const response = await chrome.runtime.sendMessage({ type: 'settings/get' }) as {
+    const response = (await chrome.runtime.sendMessage({ type: 'settings/get' })) as {
       ok: boolean;
       value: Record<string, unknown>;
     };
@@ -285,9 +274,9 @@ describe('backgroundMessageListener — chrome.runtime.sendMessage integration',
   });
 
   it('stub request surfaced as error envelope through sendMessage', async () => {
-    const response = await chrome.runtime.sendMessage({
+    const response = (await chrome.runtime.sendMessage({
       type: 'profiles/list',
-    }) as { ok: boolean; error: string };
+    })) as { ok: boolean; error: string };
     expect(response.ok).toBe(false);
     expect(typeof response.error).toBe('string');
   });
@@ -296,9 +285,9 @@ describe('backgroundMessageListener — chrome.runtime.sendMessage integration',
     // A type string that has no handler at all would throw in the handler map
     // lookup. It IS a string, so the listener accepts it — but the dispatch fails.
     // The envelope wraps the failure.
-    const response = await chrome.runtime.sendMessage({
+    const response = (await chrome.runtime.sendMessage({
       type: 'no_such_handler_xyzzy',
-    }) as { ok: boolean; error: string };
+    })) as { ok: boolean; error: string };
     // Either the dispatch throws (ok:false) or it is undefined (sendMessage
     // returned undefined because the listener returned false for a non-string type).
     // Since 'no_such_handler_xyzzy' is a string, the listener accepts and
@@ -321,12 +310,11 @@ describe('backgroundMessageListener — mocked service success', () => {
       grantedOrigins: [],
       freeProfileLimit: 3,
     };
-    const spy = vi.spyOn(
-      await import('@/services/storage/settingsRepository'),
-      'getSettings',
-    ).mockResolvedValueOnce(mockSettings);
+    const spy = vi
+      .spyOn(await import('@/services/storage/settingsRepository'), 'getSettings')
+      .mockResolvedValueOnce(mockSettings);
 
-    const response = await invoke({ type: 'settings/get' }) as { ok: boolean; value: unknown };
+    const response = (await invoke({ type: 'settings/get' })) as { ok: boolean; value: unknown };
 
     expect(response.ok).toBe(true);
     expect(response.value).toEqual(mockSettings);
@@ -334,12 +322,11 @@ describe('backgroundMessageListener — mocked service success', () => {
   });
 
   it('wraps a mocked rejection in { ok:false, error }', async () => {
-    const spy = vi.spyOn(
-      await import('@/services/storage/settingsRepository'),
-      'getSettings',
-    ).mockRejectedValueOnce(new UserFacingError('Storage unavailable'));
+    const spy = vi
+      .spyOn(await import('@/services/storage/settingsRepository'), 'getSettings')
+      .mockRejectedValueOnce(new UserFacingError('Storage unavailable'));
 
-    const response = await invoke({ type: 'settings/get' }) as {
+    const response = (await invoke({ type: 'settings/get' })) as {
       ok: boolean;
       error: string;
     };
@@ -352,12 +339,11 @@ describe('backgroundMessageListener — mocked service success', () => {
 
   it('generic Error thrown by a service produces a sanitized error string', async () => {
     const secretMsg = 'internal db password = secret123';
-    const spy = vi.spyOn(
-      await import('@/services/storage/settingsRepository'),
-      'getSettings',
-    ).mockRejectedValueOnce(new Error(secretMsg));
+    const spy = vi
+      .spyOn(await import('@/services/storage/settingsRepository'), 'getSettings')
+      .mockRejectedValueOnce(new Error(secretMsg));
 
-    const response = await invoke({ type: 'settings/get' }) as {
+    const response = (await invoke({ type: 'settings/get' })) as {
       ok: boolean;
       error: string;
     };

@@ -80,6 +80,26 @@ describe('requestOrigin', () => {
       const origins: string[] = (arg as { origins: string[] }).origins;
       expect(origins).toHaveLength(1);
     });
+
+    it('uses http:// scheme for http origins → request pattern is http://host/*', async () => {
+      control.setGrantDecision(true);
+      await requestOrigin('http://example.com');
+
+      expect(chrome.permissions.request).toHaveBeenCalledOnce();
+      const [arg] = (chrome.permissions.request as ReturnType<typeof vi.fn>).mock.calls[0];
+      const origins: string[] = (arg as { origins: string[] }).origins;
+      expect(origins[0]).toBe('http://example.com/*');
+    });
+
+    it('preserves explicit port in the request pattern', async () => {
+      control.setGrantDecision(true);
+      await requestOrigin('https://example.com:8080');
+
+      expect(chrome.permissions.request).toHaveBeenCalledOnce();
+      const [arg] = (chrome.permissions.request as ReturnType<typeof vi.fn>).mock.calls[0];
+      const origins: string[] = (arg as { origins: string[] }).origins;
+      expect(origins[0]).toBe('https://example.com:8080/*');
+    });
   });
 
   describe('on grant (setGrantDecision(true))', () => {
@@ -101,19 +121,30 @@ describe('requestOrigin', () => {
     it('persists the exact origin string (not the pattern) to settings.grantedOrigins', async () => {
       await requestOrigin('https://example.com');
       const settings = await getSettings();
-      // The stored value in settings should be the origin (as passed to requestOrigin),
-      // not the chrome pattern (https://example.com/*). Either form is acceptable per
-      // the contract as long as listGrantedOrigins can recover it, but it must NOT
-      // be the wildcard patterns '*://*/*' or '<all_urls>'.
+      // The stored value must be the exact origin string passed to requestOrigin.
+      expect(settings.grantedOrigins).toContain('https://example.com');
+      // No stored value should end with /* (that would be the chrome pattern, not the origin).
       for (const o of settings.grantedOrigins) {
         expect(o).not.toBe('*://*/*');
         expect(o).not.toBe('<all_urls>');
+        expect(o.endsWith('/*')).toBe(false);
+      }
+    });
+
+    it('persists http:// origin as http://host (not the pattern) to settings.grantedOrigins', async () => {
+      await requestOrigin('http://example.com');
+      const settings = await getSettings();
+      expect(settings.grantedOrigins).toContain('http://example.com');
+      for (const o of settings.grantedOrigins) {
+        expect(o.endsWith('/*')).toBe(false);
       }
     });
 
     it('persists origin even when settings already has other origins', async () => {
       // Pre-seed a different origin in settings.
-      await (await import('@/services/storage/settingsRepository')).patchSettings({
+      await (
+        await import('@/services/storage/settingsRepository')
+      ).patchSettings({
         grantedOrigins: ['https://existing.com'],
       });
       control.setGrantDecision(true);
@@ -135,6 +166,12 @@ describe('requestOrigin', () => {
       expect(result).toBe(false);
     });
 
+    it('chrome.permissions.request IS called even on denial (impl must not skip the call)', async () => {
+      await requestOrigin('https://example.com');
+      // A buggy implementation that never calls chrome.permissions.request must fail.
+      expect(chrome.permissions.request).toHaveBeenCalledOnce();
+    });
+
     it('does NOT persist the origin to settings.grantedOrigins', async () => {
       await requestOrigin('https://example.com');
       const settings = await getSettings();
@@ -146,6 +183,23 @@ describe('requestOrigin', () => {
       const granted = control.getGrantedOrigins();
       // The pattern https://example.com/* must not be present.
       expect(granted).not.toContain(patternFor('https://example.com'));
+    });
+
+    it('denial for a new origin leaves previously-granted origins intact', async () => {
+      // Pre-seed a previously granted origin in settings.
+      const { patchSettings } = await import('@/services/storage/settingsRepository');
+      await patchSettings({ grantedOrigins: ['https://previously-granted.com'] });
+      control.grantOrigin(patternFor('https://previously-granted.com'));
+
+      // Deny a new origin.
+      control.setGrantDecision(false);
+      await requestOrigin('https://new-denied.com');
+
+      const settings = await getSettings();
+      // The previously granted origin must still be there.
+      expect(settings.grantedOrigins).toContain('https://previously-granted.com');
+      // The denied origin must not appear.
+      expect(settings.grantedOrigins).not.toContain('https://new-denied.com');
     });
   });
 
@@ -176,7 +230,9 @@ describe('requestOrigin', () => {
       // Pre-grant at the chrome layer.
       control.grantOrigin(patternFor('https://example.com'));
       // Seed it in settings too, as a correct implementation would keep them in sync.
-      await (await import('@/services/storage/settingsRepository')).patchSettings({
+      await (
+        await import('@/services/storage/settingsRepository')
+      ).patchSettings({
         grantedOrigins: ['https://example.com'],
       });
       control.setGrantDecision(true);
@@ -226,6 +282,41 @@ describe('requestOrigin', () => {
       }
       const settings = await getSettings();
       expect(settings.grantedOrigins).toHaveLength(0);
+    });
+  });
+
+  describe('failure path: chrome.permissions.request throws', () => {
+    it('rejects or returns false and does NOT persist the origin when permissionRequest fails', async () => {
+      control.setFailure({ permissionRequest: true });
+
+      let result: boolean | undefined;
+      try {
+        result = await requestOrigin('https://example.com');
+      } catch {
+        // rejection is acceptable for a failure path
+        result = undefined;
+      }
+
+      // If it returned a value rather than rejecting, it must be false (not true).
+      if (result !== undefined) {
+        expect(result).toBe(false);
+      }
+
+      // The origin must NOT have been persisted to settings.
+      const settings = await getSettings();
+      expect(settings.grantedOrigins).not.toContain('https://example.com');
+    });
+  });
+
+  describe('failure path: storageSet throws during grant', () => {
+    it('surfaces an error (does not silently swallow) when storage.set fails after a chrome grant', async () => {
+      control.setGrantDecision(true);
+      control.setFailure({ storageSet: true });
+
+      // The expected behavior: when storage.set fails after chrome grants the permission,
+      // the implementation should surface the error (throw/reject). It must not silently
+      // return true and pretend the origin was persisted.
+      await expect(requestOrigin('https://example.com')).rejects.toThrow();
     });
   });
 });
@@ -278,14 +369,23 @@ describe('listGrantedOrigins', () => {
 // ---------------------------------------------------------------------------
 
 describe('revokeOrigin', () => {
-  it('returns true for a previously granted origin', async () => {
+  it('returns exactly true for a previously granted origin', async () => {
     // Set up: grant via both chrome and settings.
     control.grantOrigin(patternFor('https://example.com'));
     const { patchSettings } = await import('@/services/storage/settingsRepository');
     await patchSettings({ grantedOrigins: ['https://example.com'] });
 
     const result = await revokeOrigin('https://example.com');
+    // Must be the exact boolean true, not truthy.
     expect(result).toBe(true);
+  });
+
+  it('returns exactly false (or a defined value) for a non-granted origin', async () => {
+    const result = await revokeOrigin('https://never-granted.com');
+    // The return value must be defined; it must NOT be undefined.
+    expect(result).toBeDefined();
+    // For a non-granted origin the contract specifies false.
+    expect(result).toBe(false);
   });
 
   it('removes the chrome permission for the origin', async () => {
@@ -400,13 +500,12 @@ describe('hasOrigin', () => {
   it('does not use *://*/* or <all_urls> in the contains call', async () => {
     await hasOrigin('https://example.com');
 
-    const calls = (chrome.permissions.contains as ReturnType<typeof vi.fn>).mock.calls;
-    if (calls.length > 0) {
-      const [arg] = calls[0];
-      const origins: string[] = (arg as { origins?: string[] }).origins ?? [];
-      expect(origins).not.toContain('*://*/*');
-      expect(origins).not.toContain('<all_urls>');
-    }
+    // chrome.permissions.contains MUST be called — an impl that never calls it must fail.
+    expect(chrome.permissions.contains).toHaveBeenCalledOnce();
+    const [arg] = (chrome.permissions.contains as ReturnType<typeof vi.fn>).mock.calls[0];
+    const origins: string[] = (arg as { origins?: string[] }).origins ?? [];
+    expect(origins).not.toContain('*://*/*');
+    expect(origins).not.toContain('<all_urls>');
   });
 
   it('returns false for a different origin even when another is granted', async () => {

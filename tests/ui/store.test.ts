@@ -5,7 +5,14 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useStore } from '@/state/store';
-import { resetStore, makeSettings, makeProfile, makeSnapshot, makeEntitlement, makeCookie } from './helpers';
+import {
+  resetStore,
+  makeSettings,
+  makeProfile,
+  makeSnapshot,
+  makeEntitlement,
+  makeCookie,
+} from './helpers';
 
 beforeEach(() => {
   resetStore();
@@ -50,7 +57,16 @@ describe('store: setView', () => {
   });
 
   it('can navigate to all valid views', () => {
-    const views = ['onboarding', 'cookies', 'profiles', 'export', 'siteAccess', 'settings', 'team', 'upgrade'] as const;
+    const views = [
+      'onboarding',
+      'cookies',
+      'profiles',
+      'export',
+      'siteAccess',
+      'settings',
+      'team',
+      'upgrade',
+    ] as const;
     for (const v of views) {
       useStore.getState().setView(v);
       expect(useStore.getState().view).toBe(v);
@@ -123,7 +139,10 @@ describe('store: setEntitlement', () => {
 describe('store: setGrantedOrigins', () => {
   it('replaces the granted origins list', () => {
     useStore.getState().setGrantedOrigins(['https://example.com', 'https://other.com']);
-    expect(useStore.getState().grantedOrigins).toEqual(['https://example.com', 'https://other.com']);
+    expect(useStore.getState().grantedOrigins).toEqual([
+      'https://example.com',
+      'https://other.com',
+    ]);
   });
 });
 

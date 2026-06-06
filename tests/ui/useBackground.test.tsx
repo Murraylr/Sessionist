@@ -31,9 +31,13 @@ describe('useBackground: ok envelope → value', () => {
       .mockResolvedValueOnce({ ok: false, error: 'boom' })
       .mockResolvedValueOnce({ ok: true, value: 42 });
     const { result } = renderHook(() => useBackground());
-    await act(async () => { await result.current.call({ type: 'settings/get' } as never); });
+    await act(async () => {
+      await result.current.call({ type: 'settings/get' } as never);
+    });
     expect(result.current.error).toBe('boom');
-    await act(async () => { await result.current.call({ type: 'settings/get' } as never); });
+    await act(async () => {
+      await result.current.call({ type: 'settings/get' } as never);
+    });
     expect(result.current.error).toBeNull();
   });
 });
@@ -52,14 +56,18 @@ describe('useBackground: error envelope → null + error state', () => {
   it('sets error string when ok:false', async () => {
     vi.spyOn(chrome.runtime, 'sendMessage').mockResolvedValue({ ok: false, error: 'bad call' });
     const { result } = renderHook(() => useBackground());
-    await act(async () => { await result.current.call({ type: 'settings/get' } as never); });
+    await act(async () => {
+      await result.current.call({ type: 'settings/get' } as never);
+    });
     expect(result.current.error).toBe('bad call');
   });
 
   it('handles a missing error field gracefully', async () => {
     vi.spyOn(chrome.runtime, 'sendMessage').mockResolvedValue({ ok: false });
     const { result } = renderHook(() => useBackground());
-    await act(async () => { await result.current.call({ type: 'settings/get' } as never); });
+    await act(async () => {
+      await result.current.call({ type: 'settings/get' } as never);
+    });
     expect(result.current.error).toBe('Unknown error');
   });
 
@@ -78,12 +86,16 @@ describe('useBackground: loading flag', () => {
   it('is true during an in-flight call and false after', async () => {
     let resolveMsg!: (v: unknown) => void;
     vi.spyOn(chrome.runtime, 'sendMessage').mockReturnValue(
-      new Promise((r) => { resolveMsg = r; })
+      new Promise((r) => {
+        resolveMsg = r;
+      }),
     );
     const { result } = renderHook(() => useBackground());
     // Start call without awaiting
     let callPromise: Promise<unknown>;
-    act(() => { callPromise = result.current.call({ type: 'settings/get' } as never); });
+    act(() => {
+      callPromise = result.current.call({ type: 'settings/get' } as never);
+    });
     // loading should be true now
     expect(result.current.loading).toBe(true);
     // Resolve and await
@@ -98,8 +110,8 @@ describe('useBackground: loading flag', () => {
 describe('useBackground: concurrent calls — loading counter', () => {
   it('does not turn loading off until the last call resolves', async () => {
     const resolvers: Array<(v: unknown) => void> = [];
-    vi.spyOn(chrome.runtime, 'sendMessage').mockImplementation(() =>
-      new Promise((r) => resolvers.push(r))
+    vi.spyOn(chrome.runtime, 'sendMessage').mockImplementation(
+      () => new Promise((r) => resolvers.push(r)),
     );
     const { result } = renderHook(() => useBackground());
 
@@ -139,7 +151,9 @@ describe('useBackground: thrown error', () => {
   it('sets error when sendMessage throws', async () => {
     vi.spyOn(chrome.runtime, 'sendMessage').mockRejectedValue(new Error('network failure'));
     const { result } = renderHook(() => useBackground());
-    await act(async () => { await result.current.call({ type: 'settings/get' } as never); });
+    await act(async () => {
+      await result.current.call({ type: 'settings/get' } as never);
+    });
     expect(result.current.error).toContain('network failure');
   });
 });

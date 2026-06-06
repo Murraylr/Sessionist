@@ -28,7 +28,9 @@ import type { CookieRecord } from '@/types/models';
 beforeEach(() => {
   control.reset();
   // Register the listener on the fake chrome runtime so sendMessage dispatches it.
-  chrome.runtime.onMessage.addListener(backgroundMessageListener as Parameters<typeof chrome.runtime.onMessage.addListener>[0]);
+  chrome.runtime.onMessage.addListener(
+    backgroundMessageListener as Parameters<typeof chrome.runtime.onMessage.addListener>[0],
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -90,21 +92,30 @@ describe('router — envelope contract (applies to stub & implemented)', () => {
 
 describe('router — error sanitization (CONTRACTS.md §13)', () => {
   it('cookies/list failure envelope has an error string (not an object)', async () => {
-    const resp = await send<CookieRecord[]>({ type: 'cookies/list', origin: 'https://example.com' });
+    const resp = await send<CookieRecord[]>({
+      type: 'cookies/list',
+      origin: 'https://example.com',
+    });
     if (!resp.ok) {
       expect(typeof resp.error).toBe('string');
     }
   });
 
   it('error string is non-empty when service throws', async () => {
-    const resp = await send<CookieRecord[]>({ type: 'cookies/list', origin: 'https://example.com' });
+    const resp = await send<CookieRecord[]>({
+      type: 'cookies/list',
+      origin: 'https://example.com',
+    });
     if (!resp.ok) {
       expect(resp.error.length).toBeGreaterThan(0);
     }
   });
 
   it('error string does not expose raw stack traces', async () => {
-    const resp = await send<CookieRecord[]>({ type: 'cookies/list', origin: 'https://example.com' });
+    const resp = await send<CookieRecord[]>({
+      type: 'cookies/list',
+      origin: 'https://example.com',
+    });
     if (!resp.ok) {
       expect(resp.error).not.toContain('at ');
       expect(resp.error).not.toContain('Object.<anonymous>');
@@ -184,7 +195,10 @@ describe('handleRequest cookies/list — success shape', () => {
       { name: 'target', domain: 'example.com', value: 'yes' },
       { name: 'other', domain: 'other.com', value: 'no' },
     ]);
-    const result = await handleRequest({ type: 'cookies/list', origin: 'https://example.com' }) as CookieRecord[];
+    const result = (await handleRequest({
+      type: 'cookies/list',
+      origin: 'https://example.com',
+    })) as CookieRecord[];
     expect(result.some((c) => c.name === 'target')).toBe(true);
     expect(result.every((c) => !c.name.includes('other'))).toBe(true);
   });
@@ -198,7 +212,12 @@ describe('handleRequest cookies/set — success shape', () => {
   });
 
   it('creates the cookie in the fake store when service is implemented', async () => {
-    const cookie = makeCookie({ name: 'newOne', domain: 'example.com', value: 'hi', secure: false });
+    const cookie = makeCookie({
+      name: 'newOne',
+      domain: 'example.com',
+      value: 'hi',
+      secure: false,
+    });
     await handleRequest({ type: 'cookies/set', cookie });
     expect(control.getCookies().some((c) => c.name === 'newOne' && c.value === 'hi')).toBe(true);
   });
@@ -230,7 +249,10 @@ describe('handleRequest cookies/deleteAll — success shape', () => {
       { name: 'a', domain: 'example.com' },
       { name: 'b', domain: 'example.com' },
     ]);
-    const result = await handleRequest({ type: 'cookies/deleteAll', origin: 'https://example.com' });
+    const result = await handleRequest({
+      type: 'cookies/deleteAll',
+      origin: 'https://example.com',
+    });
     expect(typeof result).toBe('number');
   });
 
@@ -239,7 +261,10 @@ describe('handleRequest cookies/deleteAll — success shape', () => {
       { name: 'a', domain: 'example.com' },
       { name: 'b', domain: 'example.com' },
     ]);
-    const result = await handleRequest({ type: 'cookies/deleteAll', origin: 'https://example.com' }) as number;
+    const result = (await handleRequest({
+      type: 'cookies/deleteAll',
+      origin: 'https://example.com',
+    })) as number;
     expect(result).toBeGreaterThanOrEqual(2);
   });
 });
@@ -247,7 +272,15 @@ describe('handleRequest cookies/deleteAll — success shape', () => {
 describe('handleRequest cookies/import — success shape', () => {
   it('returns CookieRecord[] when service is implemented', async () => {
     const json = JSON.stringify([
-      { name: 'imported', value: 'v', domain: 'x.com', path: '/', secure: false, httpOnly: false, sameSite: 'lax' },
+      {
+        name: 'imported',
+        value: 'v',
+        domain: 'x.com',
+        path: '/',
+        secure: false,
+        httpOnly: false,
+        sameSite: 'lax',
+      },
     ]);
     const result = await handleRequest({ type: 'cookies/import', json });
     expect(Array.isArray(result)).toBe(true);
@@ -257,7 +290,7 @@ describe('handleRequest cookies/import — success shape', () => {
 
   it('imported records have normalized fields when service is implemented', async () => {
     const json = JSON.stringify([{ name: 'c', value: 'v', domain: 'x.com' }]);
-    const result = await handleRequest({ type: 'cookies/import', json }) as CookieRecord[];
+    const result = (await handleRequest({ type: 'cookies/import', json })) as CookieRecord[];
     expect(result[0]!.path).toBe('/');
     expect(result[0]!.secure).toBe(false);
     expect(result[0]!.httpOnly).toBe(false);
@@ -275,7 +308,10 @@ describe('handleRequest cookies/export — success shape', () => {
 
   it('exported JSON contains the origin cookies when service is implemented', async () => {
     control.seedCookies([{ name: 'myC', domain: 'example.com', value: 'myV' }]);
-    const result = await handleRequest({ type: 'cookies/export', origin: 'https://example.com' }) as string;
+    const result = (await handleRequest({
+      type: 'cookies/export',
+      origin: 'https://example.com',
+    })) as string;
     const parsed = JSON.parse(result) as CookieRecord[];
     expect(parsed.some((c) => c.name === 'myC')).toBe(true);
   });
@@ -283,10 +319,23 @@ describe('handleRequest cookies/export — success shape', () => {
   it('export round-trips through import without data loss when both are implemented', async () => {
     const { makeCookie: _mc } = await import('../harness/factories');
     control.seedCookies([
-      { name: 'rt', domain: 'example.com', value: 'rtval', secure: true, httpOnly: false, sameSite: 'lax' },
+      {
+        name: 'rt',
+        domain: 'example.com',
+        value: 'rtval',
+        secure: true,
+        httpOnly: false,
+        sameSite: 'lax',
+      },
     ]);
-    const exported = await handleRequest({ type: 'cookies/export', origin: 'https://example.com' }) as string;
-    const reimported = await handleRequest({ type: 'cookies/import', json: exported }) as CookieRecord[];
+    const exported = (await handleRequest({
+      type: 'cookies/export',
+      origin: 'https://example.com',
+    })) as string;
+    const reimported = (await handleRequest({
+      type: 'cookies/import',
+      json: exported,
+    })) as CookieRecord[];
     expect(reimported.some((c) => c.name === 'rt' && c.value === 'rtval')).toBe(true);
   });
 });
@@ -298,7 +347,11 @@ describe('handleRequest cookies/export — success shape', () => {
 describe('router — full envelope via sendMessage (success path when implemented)', () => {
   it('cookies/list: ok:true envelope has value property that is an array', async () => {
     control.seedCookies([{ name: 'z', domain: 'example.com' }]);
-    const resp = await send<CookieRecord[]>({ type: 'cookies/list', origin: 'https://example.com' });
+    const resp = await send<CookieRecord[]>({
+      type: 'cookies/list',
+      origin: 'https://example.com',
+    });
+    expect(resp.ok).toBe(true);
     if (resp.ok) {
       expect(Array.isArray(resp.value)).toBe(true);
     }
@@ -307,6 +360,7 @@ describe('router — full envelope via sendMessage (success path when implemente
   it('cookies/deleteAll: ok:true envelope has value property that is a number', async () => {
     control.seedCookies([{ name: 'x', domain: 'example.com' }]);
     const resp = await send<number>({ type: 'cookies/deleteAll', origin: 'https://example.com' });
+    expect(resp.ok).toBe(true);
     if (resp.ok) {
       expect(typeof resp.value).toBe('number');
     }
@@ -315,6 +369,7 @@ describe('router — full envelope via sendMessage (success path when implemente
   it('cookies/export: ok:true envelope has value property that is a string', async () => {
     control.seedCookies([{ name: 'y', domain: 'example.com' }]);
     const resp = await send<string>({ type: 'cookies/export', origin: 'https://example.com' });
+    expect(resp.ok).toBe(true);
     if (resp.ok) {
       expect(typeof resp.value).toBe('string');
     }

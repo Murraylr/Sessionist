@@ -11,11 +11,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { control } from '../harness/fakeChrome';
 import { makeCookie } from '../harness/factories';
-import {
-  detectFormat,
-  importCookies,
-  exportCookies,
-} from '@/services/cookies/cookieImportExport';
+import { detectFormat, importCookies, exportCookies } from '@/services/cookies/cookieImportExport';
 import type { CookieRecord } from '@/types/models';
 
 beforeEach(() => {
@@ -163,6 +159,30 @@ describe('detectFormat', () => {
     expect(['unknown', 'sessionist']).toContain(result);
   });
 
+  it('importCookies returns [] for an empty array — user-observable behaviour', () => {
+    // The user-observable outcome of importing an empty array is no cookies.
+    // This test is stronger than checking detectFormat('[]') which is ambiguous.
+    const result = importCookies('[]');
+    expect(result).toEqual([]);
+  });
+
+  it('returns "sessionist" for a minimal Sessionist record (session:true, lacks storeId)', () => {
+    // session:true is a Sessionist-exclusive marker; Cookie-Editor uses session:false at most.
+    const minimal = JSON.stringify([
+      {
+        name: 'c',
+        value: 'v',
+        domain: 'x.com',
+        path: '/',
+        secure: false,
+        httpOnly: false,
+        sameSite: 'lax',
+        session: true,
+      },
+    ]);
+    expect(detectFormat(minimal)).toBe('sessionist');
+  });
+
   it('returns a known format string (never throws) for well-formed JSON', () => {
     const knownFormats = ['sessionist', 'editthiscookie', 'cookie-editor', 'unknown'];
     const result = detectFormat(sessionistJson());
@@ -283,7 +303,11 @@ describe('exportCookies', () => {
   });
 
   it('exports multiple cookies', () => {
-    const cookies = [makeCookie({ name: 'a' }), makeCookie({ name: 'b' }), makeCookie({ name: 'c' })];
+    const cookies = [
+      makeCookie({ name: 'a' }),
+      makeCookie({ name: 'b' }),
+      makeCookie({ name: 'c' }),
+    ];
     const result = JSON.parse(exportCookies(cookies));
     expect(result).toHaveLength(3);
     const names = result.map((c: { name: string }) => c.name);
@@ -355,7 +379,9 @@ describe('round-trip: exportCookies → importCookies', () => {
   });
 
   it('round-trips partitionKey', () => {
-    const imported = importCookies(exportCookies([makeCookie({ partitionKey: 'https://top.com' })]));
+    const imported = importCookies(
+      exportCookies([makeCookie({ partitionKey: 'https://top.com' })]),
+    );
     expect(imported[0]!.partitionKey).toBe('https://top.com');
   });
 
@@ -497,8 +523,28 @@ describe('importCookies — EditThisCookie format', () => {
 
   it('imports multiple ETC cookies', () => {
     const multi = JSON.stringify([
-      { id: 1, name: 'a', value: '1', domain: 'example.com', path: '/', secure: false, httpOnly: false, expirationDate: 9999999999, sameSite: 'lax' },
-      { id: 2, name: 'b', value: '2', domain: 'example.com', path: '/', secure: true, httpOnly: true, expirationDate: 9999999999, sameSite: 'strict' },
+      {
+        id: 1,
+        name: 'a',
+        value: '1',
+        domain: 'example.com',
+        path: '/',
+        secure: false,
+        httpOnly: false,
+        expirationDate: 9999999999,
+        sameSite: 'lax',
+      },
+      {
+        id: 2,
+        name: 'b',
+        value: '2',
+        domain: 'example.com',
+        path: '/',
+        secure: true,
+        httpOnly: true,
+        expirationDate: 9999999999,
+        sameSite: 'strict',
+      },
     ]);
     const result = importCookies(multi);
     expect(result).toHaveLength(2);
@@ -622,29 +668,50 @@ describe('importCookies — field normalization', () => {
   });
 
   it('applies secure default false when field is missing', () => {
-    const result = importCookies(JSON.stringify([{ name: 'c', value: 'v', domain: 'x.com', path: '/' }]));
+    const result = importCookies(
+      JSON.stringify([{ name: 'c', value: 'v', domain: 'x.com', path: '/' }]),
+    );
     expect(result[0]!.secure).toBe(false);
   });
 
   it('applies httpOnly default false when field is missing', () => {
-    const result = importCookies(JSON.stringify([{ name: 'c', value: 'v', domain: 'x.com', path: '/' }]));
+    const result = importCookies(
+      JSON.stringify([{ name: 'c', value: 'v', domain: 'x.com', path: '/' }]),
+    );
     expect(result[0]!.httpOnly).toBe(false);
   });
 
   it('applies sameSite default "unspecified" when field is missing', () => {
-    const result = importCookies(JSON.stringify([{ name: 'c', value: 'v', domain: 'x.com', path: '/' }]));
+    const result = importCookies(
+      JSON.stringify([{ name: 'c', value: 'v', domain: 'x.com', path: '/' }]),
+    );
     expect(result[0]!.sameSite).toBe('unspecified');
   });
 
   it('preserves explicitly-set fields over defaults', () => {
     const result = importCookies(
       JSON.stringify([
-        { name: 'c', value: 'v', domain: 'x.com', path: '/sub', secure: true, httpOnly: true, sameSite: 'strict' },
+        {
+          name: 'c',
+          value: 'v',
+          domain: 'x.com',
+          path: '/sub',
+          secure: true,
+          httpOnly: true,
+          sameSite: 'strict',
+        },
       ]),
     );
     expect(result[0]!.path).toBe('/sub');
     expect(result[0]!.secure).toBe(true);
     expect(result[0]!.httpOnly).toBe(true);
     expect(result[0]!.sameSite).toBe('strict');
+  });
+
+  it('defaults missing value field to empty string (not undefined)', () => {
+    // A cookie record in the wild may omit value; it must be normalized to ''
+    const result = importCookies(JSON.stringify([{ name: 'c', domain: 'x.com' }]));
+    expect(result[0]!.value).toBe('');
+    expect(typeof result[0]!.value).toBe('string');
   });
 });

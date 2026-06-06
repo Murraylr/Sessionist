@@ -15,7 +15,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { control } from '../harness/fakeChrome';
-import { switchToProfile, restoreAdditive, findConflictingTabs } from '@/services/profiles/switchEngine';
+import {
+  switchToProfile,
+  restoreAdditive,
+  findConflictingTabs,
+} from '@/services/profiles/switchEngine';
 import { getSnapshot, saveProfile, getProfile } from '@/services/storage/profileRepository';
 import { makeProfile, makeCookie } from '../harness/factories';
 
@@ -23,11 +27,7 @@ import { makeProfile, makeCookie } from '../harness/factories';
 // Helpers
 // ---------------------------------------------------------------------------
 
-function grantedTab(
-  url: string,
-  ls: Record<string, string> = {},
-  ss: Record<string, string> = {},
-) {
+function grantedTab(url: string, ls: Record<string, string> = {}, ss: Record<string, string> = {}) {
   control.grantOrigin(new URL(url).origin + '/*');
   return control.addTab({ url, localStorage: ls, sessionStorage: ss });
 }
@@ -153,6 +153,38 @@ describe('switchToProfile — step 1: snapshot persisted before any mutation (CO
     // If switchToProfile returns at all, a snapshot must be persisted.
     const snap = await getSnapshot(result.snapshotId);
     expect(snap).toBeDefined();
+  });
+
+  it('multi-domain: pre-switch snapshot captures cookies from BOTH origins in domainScope', async () => {
+    /**
+     * CONTRACTS §3 / takeSnapshot domainScope param: for a profile spanning
+     * app.example.com + auth.example.com, the pre-switch snapshot must capture
+     * cookies from BOTH origins so recovery is complete.
+     * Uses the takeSnapshot domainScope parameter.
+     */
+    seedCookies('app.example.com', [['app_session', 'app_val']]);
+    seedCookies('auth.example.com', [['auth_token', 'auth_val']]);
+    const tab = grantedTab('https://app.example.com/');
+    control.grantOrigin('https://auth.example.com/*');
+    const profile = await persistProfile({
+      origin: 'https://app.example.com',
+      domainScope: ['https://app.example.com', 'https://auth.example.com'],
+      cookies: [
+        makeCookie({ name: 'new_app_session', domain: 'app.example.com' }),
+        makeCookie({ name: 'new_auth_token', domain: 'auth.example.com' }),
+      ],
+      localStorage: {},
+      sessionStorage: {},
+    });
+
+    const result = await switchToProfile(profile.id, tab.id);
+    const snap = await getSnapshot(result.snapshotId);
+    expect(snap).toBeDefined();
+
+    // Snapshot must contain cookies from BOTH origins
+    const cookieNames = snap!.cookies.map((c) => c.name);
+    expect(cookieNames).toContain('app_session');
+    expect(cookieNames).toContain('auth_token');
   });
 });
 
@@ -290,28 +322,77 @@ describe('switchToProfile — store disclosures (CONTRACTS §3 / §13.6)', () =>
 });
 
 // ---------------------------------------------------------------------------
-// switchToProfile — partial store failure scenario
+// switchToProfile — partial store failure scenario (STRENGTHENED)
 // ---------------------------------------------------------------------------
 
 describe('switchToProfile — partial failure: snapshot persisted, succeeded=false', () => {
   /**
-   * We cannot inject a store failure from outside without a production seam.
-   * The test documents the *invariant*: when succeeded=false, snapshotId must be set.
-   * When a correct implementation is in place and a failure path is triggered
-   * (e.g. cookie set fails), this test will validate the invariant.
-   *
-   * For now: if switchToProfile resolves at all (even failure path), snapshotId
-   * must be non-empty.
+   * Inject a real cookie-set failure via control.setFailure({ cookieSet: true }).
+   * Contract (CONTRACTS §3):
+   *  - result.succeeded === false
+   *  - the cookies StoreResult has status === 'failed'
+   *  - the pre-switch snapshot IS persisted and retrievable (snapshotId defined)
+   *  - the persisted snapshot contains the pre-switch cookies (recovery is possible)
    */
-  it('when the switch completes, snapshotId is always a non-empty string', async () => {
+  it('cookieSet failure: succeeded===false and cookies StoreResult is failed', async () => {
+    seedCookies('example.com', [['pre_switch_cookie', 'pre_val']]);
     const tab = grantedTab('https://example.com/');
     const profile = await persistProfile({
       origin: 'https://example.com',
       domainScope: ['https://example.com'],
+      cookies: [makeCookie({ name: 'new_cookie', value: 'new_val', domain: 'example.com' })],
     });
+
+    // Inject failure BEFORE the switch
+    control.setFailure({ cookieSet: true });
     const result = await switchToProfile(profile.id, tab.id);
+    // Clear failure so later assertions don't interfere
+    control.setFailure({ cookieSet: false });
+
+    expect(result.succeeded).toBe(false);
+    const cookiesResult = result.results.find((r) => r.store === 'cookies');
+    expect(cookiesResult).toBeDefined();
+    expect(cookiesResult!.status).toBe('failed');
+  });
+
+  it('cookieSet failure: the pre-switch snapshot is still persisted', async () => {
+    seedCookies('example.com', [['pre_cookie', 'pre_val']]);
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [makeCookie({ name: 'fail_cookie', domain: 'example.com' })],
+    });
+
+    control.setFailure({ cookieSet: true });
+    const result = await switchToProfile(profile.id, tab.id);
+    control.setFailure({ cookieSet: false });
+
+    // The snapshot must be retrievable — recovery is possible
     expect(typeof result.snapshotId).toBe('string');
     expect(result.snapshotId.length).toBeGreaterThan(0);
+    const snap = await getSnapshot(result.snapshotId);
+    expect(snap).toBeDefined();
+  });
+
+  it('cookieSet failure: snapshot contains the pre-switch cookies (recovery data intact)', async () => {
+    seedCookies('example.com', [['original_session', 'original_val']]);
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [makeCookie({ name: 'replacement_cookie', domain: 'example.com' })],
+    });
+
+    control.setFailure({ cookieSet: true });
+    const result = await switchToProfile(profile.id, tab.id);
+    control.setFailure({ cookieSet: false });
+
+    // The snapshot must have captured the pre-switch cookies
+    const snap = await getSnapshot(result.snapshotId);
+    expect(snap).toBeDefined();
+    const cookieNames = snap!.cookies.map((c) => c.name);
+    expect(cookieNames).toContain('original_session');
   });
 
   it('succeeded is false iff at least one store result has status=failed', async () => {
@@ -392,6 +473,100 @@ describe('restoreAdditive — applies without clearing (CONTRACTS §3 / PRD §9.
   it('rejects for a profile id that does not exist', async () => {
     const tab = grantedTab('https://example.com/');
     await expect(restoreAdditive('ghost-id', tab.id)).rejects.toThrow();
+  });
+
+  it('does NOT invoke clearPageStorage / clearWebStorage (no clear executeScript) unlike switchToProfile', async () => {
+    /**
+     * CONTRACTS §3: restoreAdditive applies WITHOUT clearing first.
+     * We verify this by spying on chrome.scripting.executeScript and asserting that
+     * no injected function contains localStorage.clear() or sessionStorage.clear().
+     * switchToProfile DOES call clear; restoreAdditive must NOT.
+     */
+    const tab = grantedTab('https://example.com/', { keep_key: 'keep_val' });
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      localStorage: { new_key: 'new_val' },
+      sessionStorage: {},
+    });
+
+    const executedFuncs: string[] = [];
+    // Capture the original BEFORE spying to avoid infinite recursion
+    const originalExecuteScript = chrome.scripting.executeScript.bind(chrome.scripting);
+    const spy = vi
+      .spyOn(chrome.scripting, 'executeScript')
+      .mockImplementation(
+        async (injection: Parameters<typeof chrome.scripting.executeScript>[0]) => {
+          executedFuncs.push((injection as { func: (...a: unknown[]) => unknown }).func.toString());
+          // Delegate to original implementation so the test doesn't break
+          return originalExecuteScript(
+            injection as Parameters<typeof chrome.scripting.executeScript>[0],
+          );
+        },
+      );
+
+    await restoreAdditive(profile.id, tab.id);
+    spy.mockRestore();
+
+    // None of the executed functions should be a "clear" function
+    const hasClearCall = executedFuncs.some(
+      (fn) => fn.includes('localStorage.clear') || fn.includes('sessionStorage.clear'),
+    );
+    expect(hasClearCall).toBe(false);
+
+    // The pre-existing key must still be present (additive proof)
+    const finalTab = control.getTab(tab.id)!;
+    expect(finalTab.localStorage['keep_key']).toBe('keep_val');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CHIPS / partitioned cookies — clear on switch
+// ---------------------------------------------------------------------------
+
+describe('switchToProfile — CHIPS: partitioned cookies cleared on switch (CONTRACTS §3)', () => {
+  it('switching removes a partitioned cookie for the domain (it is gone after switch)', async () => {
+    /**
+     * CONTRACTS §2 / §3: CHIPS (partitioned) cookies with different partitionKeys
+     * are distinct from unpartitioned ones. A switch must clear partitioned cookies
+     * for the domain too, not just unpartitioned ones.
+     */
+    // Seed one partitioned and one unpartitioned cookie
+    control.seedCookies([
+      {
+        name: 'session',
+        value: 'partitioned_val',
+        domain: 'example.com',
+        partitionKey: { topLevelSite: 'https://top-site.com' },
+      },
+      {
+        name: 'session',
+        value: 'unpartitioned_val',
+        domain: 'example.com',
+      },
+    ]);
+    const tab = grantedTab('https://example.com/');
+    // Profile only restores the unpartitioned cookie
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [makeCookie({ name: 'session', value: 'unpartitioned_val', domain: 'example.com' })],
+      localStorage: {},
+      sessionStorage: {},
+    });
+
+    await switchToProfile(profile.id, tab.id);
+
+    const remaining = control
+      .getCookies()
+      .filter((c) => c.domain === 'example.com' && c.name === 'session');
+    // The partitioned cookie should be gone after the switch clears the domain
+    const partitionedRemains = remaining.some(
+      (c) => c.partitionKey != null && c.value === 'partitioned_val',
+    );
+    expect(partitionedRemains).toBe(false);
+    // The unpartitioned one (from the profile) should be present
+    expect(remaining.some((c) => c.value === 'unpartitioned_val')).toBe(true);
   });
 });
 

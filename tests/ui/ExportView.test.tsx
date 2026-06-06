@@ -12,6 +12,14 @@ import userEvent from '@testing-library/user-event';
 import { ExportView } from '@/ui/views/ExportView';
 import { useStore } from '@/state/store';
 import { makeProfile, makeEntitlement, mockSendMessage, resetStore } from './helpers';
+import * as clipboard from '@/lib/clipboard';
+
+// Mock the clipboard module so we can spy on copyToClipboard and downloadText
+// without needing navigator.clipboard or URL.createObjectURL to be real.
+vi.mock('@/lib/clipboard', () => ({
+  copyToClipboard: vi.fn().mockResolvedValue(true),
+  downloadText: vi.fn(),
+}));
 
 beforeEach(() => {
   resetStore();
@@ -28,9 +36,7 @@ describe('ExportView: empty state when no profiles', () => {
       'entitlement/get': () => makeEntitlement(),
     });
     render(<ExportView />);
-    await waitFor(() =>
-      expect(screen.getByText(/Capture a profile first/i)).toBeInTheDocument()
-    );
+    await waitFor(() => expect(screen.getByText(/Capture a profile first/i)).toBeInTheDocument());
   });
 });
 
@@ -82,7 +88,7 @@ describe('ExportView: Playwright export', () => {
     await user.click(screen.getByRole('button', { name: /Playwright storageState/i }));
     await waitFor(() => {
       const call = spy.mock.calls.find(
-        (c) => (c[0] as { type: string }).type === 'export/playwright'
+        (c) => (c[0] as { type: string }).type === 'export/playwright',
       );
       expect(call).toBeTruthy();
       expect((call![0] as { profileId: string }).profileId).toBe(p.id);
@@ -101,7 +107,9 @@ describe('ExportView: Playwright export', () => {
     await waitFor(() => screen.getByRole('button', { name: /Playwright storageState/i }));
     await user.click(screen.getByRole('button', { name: /Playwright storageState/i }));
     await waitFor(() =>
-      expect(screen.getByRole('textbox', { name: /Export output/i })).toHaveValue('playwright-output-here')
+      expect(screen.getByRole('textbox', { name: /Export output/i })).toHaveValue(
+        'playwright-output-here',
+      ),
     );
   });
 
@@ -155,18 +163,76 @@ describe('ExportView: Copy uses navigator.clipboard.writeText', () => {
     await user.click(screen.getByRole('button', { name: /Playwright storageState/i }));
     // Wait for output to appear in textarea.
     await waitFor(() =>
-      expect(screen.getByRole('textbox', { name: /Export output/i })).toHaveValue('clipped-content')
+      expect(screen.getByRole('textbox', { name: /Export output/i })).toHaveValue(
+        'clipped-content',
+      ),
     );
     // Copy button should now be enabled.
     expect(screen.getByRole('button', { name: 'Copy' })).not.toBeDisabled();
     // Clicking it should not throw (even if clipboard access is restricted in jsdom).
     await expect(user.click(screen.getByRole('button', { name: 'Copy' }))).resolves.not.toThrow();
   });
+});
 
-  // NOTE: Verifying the actual clipboard.writeText call requires a seam in
-  // production code (e.g. an injectable clipboard service) because jsdom
-  // blocks navigator.clipboard access from component context. This is a
-  // documented production seam — see final report.
+// ---------------------------------------------------------------------------
+// M19 clipboard gap — Copy calls copyToClipboard, Download calls downloadText
+// ---------------------------------------------------------------------------
+
+describe('ExportView: clipboard module is called with export output (M19 gap)', () => {
+  beforeEach(() => {
+    vi.mocked(clipboard.copyToClipboard).mockClear();
+    vi.mocked(clipboard.downloadText).mockClear();
+  });
+
+  it('Copy button calls copyToClipboard with the exact export output', async () => {
+    const exportedContent = 'playwright-clipboard-content-xyz';
+    const p = makeProfile({ name: 'CopyTest' });
+    mockSendMessage({
+      'profiles/list': () => [p],
+      'entitlement/get': () => makeEntitlement(),
+      'export/playwright': () => exportedContent,
+    });
+    const user = userEvent.setup();
+    render(<ExportView />);
+    await waitFor(() => screen.getByRole('button', { name: /Playwright storageState/i }));
+    await user.click(screen.getByRole('button', { name: /Playwright storageState/i }));
+    // Wait until the output is visible and the Copy button becomes enabled.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy' })).not.toBeDisabled());
+
+    await user.click(screen.getByRole('button', { name: 'Copy' }));
+
+    // Must have called copyToClipboard (not navigator.clipboard directly) with the output.
+    expect(clipboard.copyToClipboard).toHaveBeenCalledTimes(1);
+    expect(clipboard.copyToClipboard).toHaveBeenCalledWith(exportedContent);
+  });
+
+  it('Download button calls downloadText with the exact export output', async () => {
+    const exportedContent = 'playwright-download-content-abc';
+    const p = makeProfile({ name: 'DownloadTest' });
+    mockSendMessage({
+      'profiles/list': () => [p],
+      'entitlement/get': () => makeEntitlement(),
+      'export/playwright': () => exportedContent,
+    });
+    const user = userEvent.setup();
+    render(<ExportView />);
+    await waitFor(() => screen.getByRole('button', { name: /Playwright storageState/i }));
+    await user.click(screen.getByRole('button', { name: /Playwright storageState/i }));
+    // Wait until the output is visible and the Download button becomes enabled.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Download' })).not.toBeDisabled(),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Download' }));
+
+    // Must have called downloadText (not URL.createObjectURL directly) with the output.
+    expect(clipboard.downloadText).toHaveBeenCalledTimes(1);
+    // The second argument is the export content; the first is the filename.
+    expect(clipboard.downloadText).toHaveBeenCalledWith(
+      expect.stringContaining('sessionist'),
+      exportedContent,
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -209,7 +275,9 @@ describe('ExportView: Pro targets export for pro users', () => {
     await waitFor(() => screen.getByRole('button', { name: /Puppeteer/i }));
     await user.click(screen.getByRole('button', { name: /Puppeteer/i }));
     await waitFor(() => {
-      expect(spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'export/puppeteer')).toBe(true);
+      expect(
+        spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'export/puppeteer'),
+      ).toBe(true);
     });
     // Pro users should NOT be routed to upgrade.
     expect(useStore.getState().view).not.toBe('upgrade');
@@ -227,7 +295,9 @@ describe('ExportView: Pro targets export for pro users', () => {
     await waitFor(() => screen.getByRole('button', { name: /cURL/i }));
     await user.click(screen.getByRole('button', { name: /cURL/i }));
     await waitFor(() => {
-      expect(spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'export/curl')).toBe(true);
+      expect(spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'export/curl')).toBe(
+        true,
+      );
     });
   });
 });
@@ -244,8 +314,6 @@ describe('ExportView: security warning', () => {
       'entitlement/get': () => makeEntitlement(),
     });
     render(<ExportView />);
-    await waitFor(() =>
-      expect(screen.getByText(/real session secrets/i)).toBeInTheDocument()
-    );
+    await waitFor(() => expect(screen.getByText(/real session secrets/i)).toBeInTheDocument());
   });
 });

@@ -51,13 +51,19 @@ describe('router: permissions/list', () => {
 describe('router: permissions/request', () => {
   it('returns true when chrome grants the request', async () => {
     control.setGrantDecision(true);
-    const result = await handleRequest({ type: 'permissions/request', origin: 'https://example.com' });
+    const result = await handleRequest({
+      type: 'permissions/request',
+      origin: 'https://example.com',
+    });
     expect(result).toBe(true);
   });
 
   it('returns false when chrome denies the request', async () => {
     control.setGrantDecision(false);
-    const result = await handleRequest({ type: 'permissions/request', origin: 'https://example.com' });
+    const result = await handleRequest({
+      type: 'permissions/request',
+      origin: 'https://example.com',
+    });
     expect(result).toBe(false);
   });
 
@@ -99,7 +105,10 @@ describe('router: permissions/revoke', () => {
     control.grantOrigin(patternFor('https://example.com'));
     await patchSettings({ grantedOrigins: ['https://example.com'] });
 
-    const result = await handleRequest({ type: 'permissions/revoke', origin: 'https://example.com' });
+    const result = await handleRequest({
+      type: 'permissions/revoke',
+      origin: 'https://example.com',
+    });
     expect(result).toBe(true);
   });
 
@@ -153,7 +162,10 @@ describe('router: full permission lifecycle round-trip', () => {
     control.setGrantDecision(true);
 
     // Grant via router.
-    const granted = await handleRequest({ type: 'permissions/request', origin: 'https://lifecycle.com' });
+    const granted = await handleRequest({
+      type: 'permissions/request',
+      origin: 'https://lifecycle.com',
+    });
     expect(granted).toBe(true);
 
     // Must appear in list.

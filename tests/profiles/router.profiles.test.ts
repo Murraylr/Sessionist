@@ -22,10 +22,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { handleRequest } from '@/background/router';
-import {
-  backgroundMessageListener,
-  sanitizeError,
-} from '@/background/messageHandler';
+import { backgroundMessageListener, sanitizeError } from '@/background/messageHandler';
 import { NotImplementedError, UserFacingError } from '@/lib/result';
 import type { BgRequest } from '@/types/messages';
 import { control } from '../harness/fakeChrome';
@@ -57,10 +54,8 @@ function dispatch(
   sender: chrome.runtime.MessageSender = sameSender(),
 ): Promise<{ ok: boolean; value?: unknown; error?: string } | undefined> {
   return new Promise((resolve) => {
-    const kept = backgroundMessageListener(
-      message,
-      sender,
-      (response) => resolve(response as { ok: boolean; value?: unknown; error?: string }),
+    const kept = backgroundMessageListener(message, sender, (response) =>
+      resolve(response as { ok: boolean; value?: unknown; error?: string }),
     );
     // If the listener returned false (ignored), resolve undefined.
     if (kept === false) resolve(undefined);
@@ -199,36 +194,50 @@ describe('handleRequest — snapshots/* routing', () => {
 // ---------------------------------------------------------------------------
 
 describe('backgroundMessageListener — envelope for profiles/* messages', () => {
-  it('wraps a successful profiles/list response in {ok:true,value}', async () => {
-    // Pre-populate via profileRepository so the service can return a real value.
+  it('wraps a successful profiles/list response in {ok:true, value: Profile[]}', async () => {
+    /**
+     * STRENGTHENED (dual-branch): Pre-save a real profile so listProfiles returns data.
+     * Assert envelope.ok===true and value is an array containing the saved profile.
+     * This catches an impl that always returns ok:false or returns wrong shape.
+     */
     const p = makeProfile();
     await saveProfile(p);
-    // profiles/list calls profileService.listProfiles which is a stub — the
-    // envelope will be {ok:false,...}. The important contract: it IS an envelope.
     const envelope = await dispatch({ type: 'profiles/list' });
     expect(envelope).toBeDefined();
-    expect(typeof envelope!.ok).toBe('boolean');
-    if (envelope!.ok) {
-      expect(envelope).toHaveProperty('value');
-    } else {
-      expect(envelope).toHaveProperty('error');
-      expect(typeof envelope!.error).toBe('string');
-    }
+    // With a real implementation, profiles/list must succeed
+    expect(envelope!.ok).toBe(true);
+    expect(envelope).toHaveProperty('value');
+    const value = envelope!.value as Array<{ id: string }>;
+    expect(Array.isArray(value)).toBe(true);
+    // The pre-saved profile must be in the returned array
+    expect(value.some((prof) => prof.id === p.id)).toBe(true);
   });
 
-  it('wraps a failure (NotImplementedError) in {ok:false,error:string}', async () => {
-    const envelope = await dispatch({ type: 'profiles/list' });
-    // If the service is still a stub, we get {ok:false,error:'NotImplementedError:...'}.
-    if (envelope && !envelope.ok) {
-      expect(typeof envelope.error).toBe('string');
-      expect(envelope.error!.length).toBeGreaterThan(0);
-    }
+  it('wraps a failure (non-existent snapshot) in {ok:false,error:string}', async () => {
+    /**
+     * STRENGTHENED: dispatch a snapshots/restore for a non-existent ID — must fail.
+     * Assert envelope.ok===false and error is a non-empty string.
+     */
+    control.grantOrigin('https://example.com/*');
+    control.addTab({ url: 'https://example.com/', id: 5 });
+    const envelope = await dispatch({
+      type: 'snapshots/restore',
+      snapshotId: 'ghost-snapshot',
+      tabId: 5,
+    });
+    expect(envelope).toBeDefined();
+    expect(envelope!.ok).toBe(false);
+    expect(typeof envelope!.error).toBe('string');
+    expect(envelope!.error!.length).toBeGreaterThan(0);
   });
 
   it('always returns an envelope object with exactly ok:true|false', async () => {
     const envelope = await dispatch({ type: 'profiles/shouldPromptUpsell' });
     expect(envelope).toBeDefined();
     expect(envelope!.ok === true || envelope!.ok === false).toBe(true);
+    // shouldPromptUpsell returns a boolean, so ok must be true
+    expect(envelope!.ok).toBe(true);
+    expect(typeof envelope!.value).toBe('boolean');
   });
 });
 
@@ -238,20 +247,12 @@ describe('backgroundMessageListener — envelope for profiles/* messages', () =>
 
 describe('backgroundMessageListener — sender validation (CONTRACTS §13)', () => {
   it('returns false (ignores) for a message from a foreign extension', () => {
-    const kept = backgroundMessageListener(
-      { type: 'profiles/list' },
-      foreignSender(),
-      () => {},
-    );
+    const kept = backgroundMessageListener({ type: 'profiles/list' }, foreignSender(), () => {});
     expect(kept).toBe(false);
   });
 
   it('returns false for a message with no type field', () => {
-    const kept = backgroundMessageListener(
-      { notAType: true },
-      sameSender(),
-      () => {},
-    );
+    const kept = backgroundMessageListener({ notAType: true }, sameSender(), () => {});
     expect(kept).toBe(false);
   });
 
@@ -266,20 +267,12 @@ describe('backgroundMessageListener — sender validation (CONTRACTS §13)', () 
   });
 
   it('returns true (keeps channel open) for a valid profiles/* message', () => {
-    const kept = backgroundMessageListener(
-      { type: 'profiles/list' },
-      sameSender(),
-      () => {},
-    );
+    const kept = backgroundMessageListener({ type: 'profiles/list' }, sameSender(), () => {});
     expect(kept).toBe(true);
   });
 
   it('returns true for a valid snapshots/* message', () => {
-    const kept = backgroundMessageListener(
-      { type: 'snapshots/list' },
-      sameSender(),
-      () => {},
-    );
+    const kept = backgroundMessageListener({ type: 'snapshots/list' }, sameSender(), () => {});
     expect(kept).toBe(true);
   });
 });

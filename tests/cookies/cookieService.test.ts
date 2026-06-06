@@ -206,7 +206,12 @@ describe('listCookies', () => {
 
 describe('setCookie — create', () => {
   it('creates a new cookie in the chrome store', async () => {
-    const cookie = makeCookie({ name: 'newCookie', value: 'hello', domain: 'example.com', secure: false });
+    const cookie = makeCookie({
+      name: 'newCookie',
+      value: 'hello',
+      domain: 'example.com',
+      secure: false,
+    });
     await setCookie(cookie);
     const stored = control.getCookies();
     expect(stored.some((c) => c.name === 'newCookie' && c.value === 'hello')).toBe(true);
@@ -264,9 +269,7 @@ describe('setCookie — create', () => {
   it('passes httpOnly flag to chrome.cookies.set', async () => {
     const cookie = makeCookie({ name: 'c', domain: 'example.com', httpOnly: true });
     await setCookie(cookie);
-    expect(chrome.cookies.set).toHaveBeenCalledWith(
-      expect.objectContaining({ httpOnly: true }),
-    );
+    expect(chrome.cookies.set).toHaveBeenCalledWith(expect.objectContaining({ httpOnly: true }));
   });
 
   it('passes sameSite to chrome.cookies.set', async () => {
@@ -289,9 +292,7 @@ describe('setCookie — create', () => {
   it('passes storeId when present', async () => {
     const cookie = makeCookie({ name: 'c', domain: 'example.com', storeId: '1' });
     await setCookie(cookie);
-    expect(chrome.cookies.set).toHaveBeenCalledWith(
-      expect.objectContaining({ storeId: '1' }),
-    );
+    expect(chrome.cookies.set).toHaveBeenCalledWith(expect.objectContaining({ storeId: '1' }));
   });
 
   it('passes partitionKey when present', async () => {
@@ -310,7 +311,10 @@ describe('setCookie — create', () => {
     const { partitionKey: _pk, ...rest } = makeCookie({ name: 'c', domain: 'example.com' });
     const cookie: CookieRecord = { ...rest };
     await setCookie(cookie);
-    const call = (chrome.cookies.set as ReturnType<typeof vi.fn>).mock.calls[0]![0] as Record<string, unknown>;
+    const call = (chrome.cookies.set as ReturnType<typeof vi.fn>).mock.calls[0]![0] as Record<
+      string,
+      unknown
+    >;
     // partitionKey should not be explicitly set (or should be undefined/absent)
     expect(call['partitionKey']).toBeUndefined();
   });
@@ -325,14 +329,18 @@ describe('setCookie — update', () => {
     control.seedCookies([{ name: 'session', domain: 'example.com', value: 'old', path: '/' }]);
     const updated = makeCookie({ name: 'session', domain: 'example.com', value: 'new', path: '/' });
     await setCookie(updated);
-    const stored = control.getCookies().filter((c) => c.name === 'session' && c.domain === 'example.com');
+    const stored = control
+      .getCookies()
+      .filter((c) => c.name === 'session' && c.domain === 'example.com');
     expect(stored).toHaveLength(1);
     expect(stored[0]!.value).toBe('new');
   });
 
   it('can update flags on an existing cookie', async () => {
     control.seedCookies([{ name: 'c', domain: 'example.com', httpOnly: false }]);
-    await setCookie(makeCookie({ name: 'c', domain: 'example.com', httpOnly: true, secure: false }));
+    await setCookie(
+      makeCookie({ name: 'c', domain: 'example.com', httpOnly: true, secure: false }),
+    );
     const stored = control.getCookies().filter((c) => c.name === 'c');
     expect(stored[0]!.httpOnly).toBe(true);
   });
@@ -396,33 +404,8 @@ describe('deleteCookie', () => {
   });
 
   it('does NOT delete a locked cookie — cookie remains after attempt', async () => {
-    control.seedCookies([{ name: 'locked', domain: 'example.com', path: '/' }]);
-    // The lock is tracked inside the service; we pass locked:true in the cookie shape.
-    // The service must honour the locked field on the CookieRecord passed to deleteCookie
-    // OR it must have a separate lock-set seeded through its own API.
-    // Contract: if the cookie is marked locked, deleteCookie is a no-op.
-    const lockedCookie: CookieRecord = makeCookie({
-      name: 'locked',
-      domain: 'example.com',
-      path: '/',
-      locked: true,
-    });
-    // Attempt to delete by identity — should not succeed
-    await deleteCookie({ name: 'locked', domain: 'example.com', path: '/' });
-    // Because the lock state is stored in the service, we test via the assumption
-    // that the implementation will check its lock set. We verify the raw chrome API
-    // was NOT called to remove (implementation must not remove locked cookies).
-    // If the implementation is correct, chrome.cookies.remove is either not called
-    // OR called but the cookie is still in the store.
-    // We assert the cookie remains in the fake store.
-    // NOTE: This test will FAIL against the stub (NotImplementedError) as required.
-    // The seam: the implementation must expose a way to mark cookies locked
-    // (e.g. chrome.storage.local key 'lockedCookies'). The test seeds the lock
-    // by writing directly to storage.
-    control.seedStorage({
-      lockedCookies: [{ name: 'locked', domain: 'example.com', path: '/' }],
-    });
-    control.reset();
+    // The lock set is stored in chrome.storage.local under 'lockedCookies'.
+    // Seed both the cookie and the lock set, then attempt deletion.
     control.seedCookies([{ name: 'locked', domain: 'example.com', path: '/' }]);
     control.seedStorage({
       lockedCookies: [{ name: 'locked', domain: 'example.com', path: '/' }],
@@ -464,9 +447,7 @@ describe('deleteCookie — CHIPS partitioned cookies', () => {
     // site-b cookie must survive
     const remaining = control.getCookies();
     const siteB = remaining.find(
-      (c) =>
-        c.name === 'token' &&
-        JSON.stringify(c.partitionKey ?? null).includes('site-b'),
+      (c) => c.name === 'token' && JSON.stringify(c.partitionKey ?? null).includes('site-b'),
     );
     expect(siteB).toBeDefined();
   });
@@ -491,9 +472,14 @@ describe('deleteCookie — CHIPS partitioned cookies', () => {
     expect(tokens).toHaveLength(2);
   });
 
-  it('passes partitionKey to chrome.cookies.remove', async () => {
+  it('passes partitionKey to chrome.cookies.remove with { topLevelSite } shape', async () => {
     control.seedCookies([
-      { name: 'c', domain: 'example.com', path: '/', partitionKey: { topLevelSite: 'https://top.com' } },
+      {
+        name: 'c',
+        domain: 'example.com',
+        path: '/',
+        partitionKey: { topLevelSite: 'https://top.com' },
+      },
     ]);
     await deleteCookie({
       name: 'c',
@@ -502,7 +488,7 @@ describe('deleteCookie — CHIPS partitioned cookies', () => {
       partitionKey: 'https://top.com',
     });
     expect(chrome.cookies.remove).toHaveBeenCalledWith(
-      expect.objectContaining({ partitionKey: expect.anything() }),
+      expect.objectContaining({ partitionKey: { topLevelSite: 'https://top.com' } }),
     );
   });
 });
@@ -566,5 +552,49 @@ describe('deleteAllForSite', () => {
     control.seedCookies([{ name: 'a', domain: 'example.com' }]);
     const count = await deleteAllForSite('https://example.com');
     expect(Number.isInteger(count)).toBe(true);
+  });
+
+  it('actually removes subdomain cookies from the store (not just counts them)', async () => {
+    control.seedCookies([
+      { name: 'root', domain: 'example.com' },
+      { name: 'api', domain: 'api.example.com' },
+    ]);
+    await deleteAllForSite('https://example.com');
+    const remaining = control.getCookies();
+    expect(remaining.some((c) => c.name === 'root')).toBe(false);
+    expect(remaining.some((c) => c.name === 'api')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Gap tests: listCookies locked flag, deleteCookie storeId scoping
+// ---------------------------------------------------------------------------
+
+describe('listCookies — locked flag from storage', () => {
+  it('sets locked:true on a cookie present in chrome.storage.local lockedCookies', async () => {
+    control.seedCookies([
+      { name: 'protected', domain: 'example.com', path: '/' },
+      { name: 'free', domain: 'example.com', path: '/' },
+    ]);
+    control.seedStorage({
+      lockedCookies: [{ name: 'protected', domain: 'example.com', path: '/' }],
+    });
+    const result = await listCookies('https://example.com');
+    const byName = Object.fromEntries(result.map((c) => [c.name, c]));
+    expect(byName['protected']!.locked).toBe(true);
+    expect(byName['free']!.locked).toBeFalsy();
+  });
+});
+
+describe('deleteCookie — storeId scoping', () => {
+  it('deletes only the cookie with the matching storeId, leaving the other store intact', async () => {
+    control.seedCookies([
+      { name: 'tok', domain: 'example.com', path: '/', storeId: 'store-1' },
+      { name: 'tok', domain: 'example.com', path: '/', storeId: 'store-2' },
+    ]);
+    await deleteCookie({ name: 'tok', domain: 'example.com', path: '/', storeId: 'store-1' });
+    const remaining = control.getCookies();
+    expect(remaining.some((c) => c.name === 'tok' && c.storeId === 'store-2')).toBe(true);
+    expect(remaining.some((c) => c.name === 'tok' && c.storeId === 'store-1')).toBe(false);
   });
 });

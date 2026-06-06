@@ -96,10 +96,14 @@ describe('useTheme: system theme — follows matchMedia changes', () => {
     renderHook(() => useTheme('system'));
     expect(document.documentElement.classList.contains('dark')).toBe(false);
 
-    act(() => { currentMql._trigger(true); });
+    act(() => {
+      currentMql._trigger(true);
+    });
     expect(document.documentElement.classList.contains('dark')).toBe(true);
 
-    act(() => { currentMql._trigger(false); });
+    act(() => {
+      currentMql._trigger(false);
+    });
     expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 });

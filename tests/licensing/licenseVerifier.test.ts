@@ -377,7 +377,9 @@ describe('verifyLicenseKey — malformed input', () => {
   it('returns null for a key with bad base64 in the signature segment', async () => {
     // Valid-looking payload, bad signature
     const validPayload = toBase64Url(
-      new TextEncoder().encode(JSON.stringify({ subjectId: 'x', tier: 'pro', issuedAt: '2026-01-01T00:00:00.000Z' })),
+      new TextEncoder().encode(
+        JSON.stringify({ subjectId: 'x', tier: 'pro', issuedAt: '2026-01-01T00:00:00.000Z' }),
+      ),
     );
     const result = await verifyLicenseKey(`${validPayload}.!!!bad sig!!!`);
     expect(result).toBeNull();
@@ -422,6 +424,92 @@ describe('verifyLicenseKey — malformed input', () => {
     // Only 32 bytes instead of 64
     const shortSig = toBase64Url(new Uint8Array(32));
     const result = await verifyLicenseKey(`${payloadB64u}.${shortSig}`);
+    expect(result).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// STRENGTHENED: signature is over the UTF-8 payload bytes — unconditional assertion
+// ---------------------------------------------------------------------------
+
+describe('verifyLicenseKey — signature encoding contract', () => {
+  it('signature is over the UTF-8 payload bytes (not the base64url string) — unconditional', async () => {
+    // Mint a valid key
+    const payload: LicensePayload = {
+      subjectId: 'bytes-contract',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const key = await mintKey(kp, payload);
+    const [payloadB64u, sigB64u] = key.split('.');
+
+    const payloadBytes = fromBase64Url(payloadB64u);
+    const sigBytes = fromBase64Url(sigB64u);
+
+    // Import the public key for direct verification
+    const rawPubBytes = new Uint8Array(Buffer.from(kp.publicKeyBase64, 'base64'));
+    const pubKey = await crypto.subtle.importKey('raw', rawPubBytes, { name: 'Ed25519' }, false, [
+      'verify',
+    ]);
+
+    // Verify: the sig covers the RAW payload bytes
+    const rightOk = await crypto.subtle.verify('Ed25519', pubKey, sigBytes, payloadBytes);
+
+    // Verify: the sig does NOT cover the base64url-encoded string bytes
+    const payloadB64uBytes = new TextEncoder().encode(payloadB64u);
+    const wrongOk = await crypto.subtle.verify('Ed25519', pubKey, sigBytes, payloadB64uBytes);
+
+    // Both must be unconditionally asserted — no conditional guard
+    expect(rightOk).toBe(true);
+    expect(wrongOk).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ADDED: public-key rotation — key minted under A fails after setLicensePublicKey(B)
+// ---------------------------------------------------------------------------
+
+describe('verifyLicenseKey — public-key rotation', () => {
+  it('a key minted under keypair A fails verification after setLicensePublicKey(B.public)', async () => {
+    // Mint a valid key under kp (keypair A, already set in beforeEach)
+    const key = await mintKey(kp, {
+      subjectId: 'rotation-test',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    // Verify it currently works with kp's public key
+    const before = await verifyLicenseKey(key);
+    expect(before).not.toBeNull();
+    expect(before!.subjectId).toBe('rotation-test');
+
+    // Rotate to a new keypair B
+    const kpB = await generateKeyPair();
+    setLicensePublicKey(kpB.publicKeyBase64);
+
+    // The old key (signed by kp's private key) must now fail verification
+    const after = await verifyLicenseKey(key);
+    expect(after).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ADDED: malformed stored license key (non-string / garbage) → returns null
+// ---------------------------------------------------------------------------
+
+describe('verifyLicenseKey — malformed stored key types', () => {
+  it('returns null for a completely garbage string (not base64url format)', async () => {
+    const result = await verifyLicenseKey('not-a-valid-key-at-all');
+    expect(result).toBeNull();
+  });
+
+  it('returns null for a string that is only a dot (empty segments)', async () => {
+    const result = await verifyLicenseKey('.');
+    expect(result).toBeNull();
+  });
+
+  it('returns null for a very short string with a dot', async () => {
+    const result = await verifyLicenseKey('a.b');
     expect(result).toBeNull();
   });
 });

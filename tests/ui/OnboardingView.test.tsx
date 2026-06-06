@@ -41,10 +41,12 @@ describe('OnboardingView: "Import cookies" CTA', () => {
     await user.click(screen.getByRole('button', { name: /Import cookies/i }));
     await waitFor(() => {
       const patchCall = spy.mock.calls.find(
-        (c) => (c[0] as { type: string }).type === 'settings/patch'
+        (c) => (c[0] as { type: string }).type === 'settings/patch',
       );
       expect(patchCall).toBeTruthy();
-      expect((patchCall![0] as { patch: object }).patch).toMatchObject({ onboardingComplete: true });
+      expect((patchCall![0] as { patch: object }).patch).toMatchObject({
+        onboardingComplete: true,
+      });
     });
   });
 
@@ -69,10 +71,12 @@ describe('OnboardingView: "Capture this session" CTA', () => {
     await user.click(screen.getByRole('button', { name: /Capture this session/i }));
     await waitFor(() => {
       const patchCall = spy.mock.calls.find(
-        (c) => (c[0] as { type: string }).type === 'settings/patch'
+        (c) => (c[0] as { type: string }).type === 'settings/patch',
       );
       expect(patchCall).toBeTruthy();
-      expect((patchCall![0] as { patch: object }).patch).toMatchObject({ onboardingComplete: true });
+      expect((patchCall![0] as { patch: object }).patch).toMatchObject({
+        onboardingComplete: true,
+      });
     });
   });
 

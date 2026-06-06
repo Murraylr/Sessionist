@@ -132,7 +132,7 @@ describe('CookieEditorView: Add opens form', () => {
     // Should refetch (second call to cookies/list).
     await waitFor(() => {
       const listCalls = spy.mock.calls.filter(
-        (c) => (c[0] as { type: string }).type === 'cookies/list'
+        (c) => (c[0] as { type: string }).type === 'cookies/list',
       );
       expect(listCalls.length).toBeGreaterThanOrEqual(2);
     });
@@ -204,7 +204,11 @@ describe('CookieEditorView: Delete sends cookies/delete', () => {
     const c = makeCookie({ name: 'locked-one', locked: true });
     mockSendMessage({ 'cookies/list': () => [c] });
     render(<CookieEditorView />);
-    await waitFor(() => expect(screen.getByRole('button', { name: /Delete cookie locked-one/i })).toHaveTextContent('Locked'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Delete cookie locked-one/i })).toHaveTextContent(
+        'Locked',
+      ),
+    );
   });
 
   it('Delete button has a descriptive aria-label', async () => {
@@ -247,7 +251,8 @@ describe('CookieEditorView: Import textarea sends cookies/import', () => {
     // Click the Import button inside the form (the one next to Cancel).
     const importBtns = screen.getAllByRole('button', { name: 'Import' });
     // The inner Import button is the primary-variant one in the import form.
-    const innerImport = importBtns.find((b) => b.className.includes('primary')) ?? importBtns[importBtns.length - 1];
+    const innerImport =
+      importBtns.find((b) => b.className.includes('primary')) ?? importBtns[importBtns.length - 1];
     await user.click(innerImport);
 
     await waitFor(() => {
@@ -317,7 +322,9 @@ describe('CookieEditorView: delete-all uses inline confirm', () => {
     await user.click(screen.getByRole('button', { name: /Yes, delete all/i }));
 
     await waitFor(() => {
-      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'cookies/deleteAll');
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'cookies/deleteAll',
+      );
       expect(call).toBeTruthy();
       expect((call![0] as { origin: string }).origin).toBe('https://example.com');
     });
@@ -334,7 +341,9 @@ describe('CookieEditorView: delete-all uses inline confirm', () => {
     await user.click(screen.getByRole('button', { name: /Delete all for this site/i }));
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    expect(spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'cookies/deleteAll')).toBeFalsy();
+    expect(
+      spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'cookies/deleteAll'),
+    ).toBeFalsy();
   });
 
   it('delete-all button is disabled when no active origin', async () => {

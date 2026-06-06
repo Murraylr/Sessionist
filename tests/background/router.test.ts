@@ -111,7 +111,10 @@ describe('router: cookies/delete', () => {
 describe('router: cookies/deleteAll', () => {
   it('calls cookieService.deleteAllForSite with origin and returns count', async () => {
     const spy = vi.spyOn(cookieService, 'deleteAllForSite').mockResolvedValue(7);
-    const result = await handleRequest({ type: 'cookies/deleteAll', origin: 'https://app.example.com' });
+    const result = await handleRequest({
+      type: 'cookies/deleteAll',
+      origin: 'https://app.example.com',
+    });
     expect(spy).toHaveBeenCalledWith('https://app.example.com');
     expect(result).toBe(7);
   });
@@ -297,9 +300,7 @@ describe('router: export/curl', () => {
   it('calls profileRepo.getProfile then curlExport.exportCurlSnippet', async () => {
     const profile = makeProfile({ id: 'p-export-4' });
     vi.spyOn(profileRepo, 'getProfile').mockResolvedValue(profile);
-    const exportSpy = vi
-      .spyOn(curlExport, 'exportCurlSnippet')
-      .mockReturnValue('curl -b "a=b"');
+    const exportSpy = vi.spyOn(curlExport, 'exportCurlSnippet').mockReturnValue('curl -b "a=b"');
 
     const result = await handleRequest({ type: 'export/curl', profileId: 'p-export-4' });
 
@@ -314,7 +315,9 @@ describe('router: export/curl', () => {
 
 describe('router: permissions/list', () => {
   it('calls permissionService.listGrantedOrigins', async () => {
-    const spy = vi.spyOn(permissionService, 'listGrantedOrigins').mockResolvedValue(['https://a.com/*']);
+    const spy = vi
+      .spyOn(permissionService, 'listGrantedOrigins')
+      .mockResolvedValue(['https://a.com/*']);
     const result = await handleRequest({ type: 'permissions/list' });
     expect(spy).toHaveBeenCalledTimes(1);
     expect(result).toEqual(['https://a.com/*']);
@@ -353,7 +356,7 @@ describe('router: settings/get', () => {
 
   it('returns default settings from real storage when none are seeded', async () => {
     // No spy — uses real settingsRepo with empty fakeChrome storage.
-    const result = await handleRequest({ type: 'settings/get' }) as AppSettings;
+    const result = (await handleRequest({ type: 'settings/get' })) as AppSettings;
     expect(result.telemetryOptIn).toBe(false);
     expect(result.freeProfileLimit).toBe(3);
   });
@@ -370,7 +373,7 @@ describe('router: settings/patch', () => {
 
   it('real patchSettings stores and retrieves via fakeChrome storage', async () => {
     await handleRequest({ type: 'settings/patch', patch: { theme: 'light' } });
-    const result = await handleRequest({ type: 'settings/get' }) as AppSettings;
+    const result = (await handleRequest({ type: 'settings/get' })) as AppSettings;
     expect(result.theme).toBe('light');
   });
 });
@@ -457,41 +460,61 @@ describe('router: exhaustiveness', () => {
   });
 
   it('each type routes without throwing a "handler not found" error', async () => {
-    // Spy on all leaf services to return trivial values so we don't hit stubs
-    // for the mocked ones; the others return NotImplementedError which is fine
-    // (it proves the handler was called, not that it was absent).
-    vi.spyOn(cookieService, 'listCookies').mockResolvedValue([]);
-    vi.spyOn(cookieService, 'setCookie').mockResolvedValue(undefined);
-    vi.spyOn(cookieService, 'deleteCookie').mockResolvedValue(undefined);
-    vi.spyOn(cookieService, 'deleteAllForSite').mockResolvedValue(0);
-    vi.spyOn(cookieIO, 'importCookies').mockReturnValue([]);
-    vi.spyOn(cookieIO, 'exportCookies').mockReturnValue('[]');
-    vi.spyOn(profileService, 'listProfiles').mockResolvedValue([]);
-    vi.spyOn(profileService, 'shouldPromptUpsell').mockResolvedValue(false);
-    vi.spyOn(profileService, 'deleteProfile').mockResolvedValue(undefined);
+    // Spy on all leaf services to return trivial values. We ASSERT that the
+    // relevant spy was called for each request — this proves the handler map
+    // actually routed to a registered handler rather than silently swallowing a
+    // mis-wiring. An empty catch was the old weak form; this version fails if
+    // the handler is absent or wired to the wrong service.
+    const spies = {
+      listCookies: vi.spyOn(cookieService, 'listCookies').mockResolvedValue([]),
+      setCookie: vi.spyOn(cookieService, 'setCookie').mockResolvedValue(undefined),
+      deleteCookie: vi.spyOn(cookieService, 'deleteCookie').mockResolvedValue(undefined),
+      deleteAllForSite: vi.spyOn(cookieService, 'deleteAllForSite').mockResolvedValue(0),
+      importCookies: vi.spyOn(cookieIO, 'importCookies').mockReturnValue([]),
+      exportCookies: vi.spyOn(cookieIO, 'exportCookies').mockReturnValue('[]'),
+      listProfiles: vi.spyOn(profileService, 'listProfiles').mockResolvedValue([]),
+      shouldPromptUpsell: vi.spyOn(profileService, 'shouldPromptUpsell').mockResolvedValue(false),
+      deleteProfile: vi.spyOn(profileService, 'deleteProfile').mockResolvedValue(undefined),
+      captureProfile: vi.spyOn(captureService, 'captureProfile').mockResolvedValue(makeProfile()),
+    };
     const switchResult = { profileId: 'x', snapshotId: 'y', results: [], succeeded: true };
-    vi.spyOn(captureService, 'captureProfile').mockResolvedValue(makeProfile());
-    vi.spyOn(switchEngine, 'switchToProfile').mockResolvedValue(switchResult);
-    vi.spyOn(switchEngine, 'restoreAdditive').mockResolvedValue(switchResult);
-    vi.spyOn(profileRepo, 'listSnapshots').mockResolvedValue([]);
-    vi.spyOn(snapshotService, 'restoreSnapshotAsSwitch').mockResolvedValue(switchResult);
+    const switchSpies = {
+      switchToProfile: vi.spyOn(switchEngine, 'switchToProfile').mockResolvedValue(switchResult),
+      restoreAdditive: vi.spyOn(switchEngine, 'restoreAdditive').mockResolvedValue(switchResult),
+      listSnapshots: vi.spyOn(profileRepo, 'listSnapshots').mockResolvedValue([]),
+      restoreSnapshotAsSwitch: vi
+        .spyOn(snapshotService, 'restoreSnapshotAsSwitch')
+        .mockResolvedValue(switchResult),
+    };
     const profile = makeProfile();
-    vi.spyOn(profileRepo, 'getProfile').mockResolvedValue(profile);
-    vi.spyOn(playwrightExport, 'exportStorageStateJson').mockReturnValue('{}');
-    vi.spyOn(puppeteerExport, 'exportPuppeteerSnippet').mockReturnValue('');
-    vi.spyOn(seleniumExport, 'exportSeleniumSnippet').mockReturnValue('');
-    vi.spyOn(curlExport, 'exportCurlSnippet').mockReturnValue('');
-    vi.spyOn(permissionService, 'listGrantedOrigins').mockResolvedValue([]);
-    vi.spyOn(permissionService, 'requestOrigin').mockResolvedValue(true);
-    vi.spyOn(permissionService, 'revokeOrigin').mockResolvedValue(true);
-    vi.spyOn(settingsRepo, 'getSettings').mockResolvedValue(MOCK_SETTINGS);
-    vi.spyOn(settingsRepo, 'patchSettings').mockResolvedValue(MOCK_SETTINGS);
+    const exportSpies = {
+      getProfile: vi.spyOn(profileRepo, 'getProfile').mockResolvedValue(profile),
+      exportStorageStateJson: vi
+        .spyOn(playwrightExport, 'exportStorageStateJson')
+        .mockReturnValue('{}'),
+      exportPuppeteerSnippet: vi
+        .spyOn(puppeteerExport, 'exportPuppeteerSnippet')
+        .mockReturnValue(''),
+      exportSeleniumSnippet: vi.spyOn(seleniumExport, 'exportSeleniumSnippet').mockReturnValue(''),
+      exportCurlSnippet: vi.spyOn(curlExport, 'exportCurlSnippet').mockReturnValue(''),
+    };
+    const permSpies = {
+      listGrantedOrigins: vi.spyOn(permissionService, 'listGrantedOrigins').mockResolvedValue([]),
+      requestOrigin: vi.spyOn(permissionService, 'requestOrigin').mockResolvedValue(true),
+      revokeOrigin: vi.spyOn(permissionService, 'revokeOrigin').mockResolvedValue(true),
+    };
+    const settingsSpies = {
+      getSettings: vi.spyOn(settingsRepo, 'getSettings').mockResolvedValue(MOCK_SETTINGS),
+      patchSettings: vi.spyOn(settingsRepo, 'patchSettings').mockResolvedValue(MOCK_SETTINGS),
+    };
     const ent = makeEntitlement();
-    vi.spyOn(entitlementService, 'getEntitlement').mockResolvedValue(ent);
-    vi.spyOn(entitlementService, 'activateLicense').mockResolvedValue(ent);
-    vi.spyOn(entitlementService, 'startCheckout').mockResolvedValue({
-      checkoutUrl: 'https://checkout.example.com',
-    });
+    const entSpies = {
+      getEntitlement: vi.spyOn(entitlementService, 'getEntitlement').mockResolvedValue(ent),
+      activateLicense: vi.spyOn(entitlementService, 'activateLicense').mockResolvedValue(ent),
+      startCheckout: vi.spyOn(entitlementService, 'startCheckout').mockResolvedValue({
+        checkoutUrl: 'https://checkout.example.com',
+      }),
+    };
 
     // Build minimal valid requests for each type.
     const minimalRequests: BgRequest[] = [
@@ -525,26 +548,71 @@ describe('router: exhaustiveness', () => {
 
     expect(minimalRequests).toHaveLength(ALL_TYPES.length);
 
+    // Route each request. Because all services are spied with canned returns,
+    // any genuine error here is a mis-wiring, not a stub throw.
     for (const req of minimalRequests) {
-      // Must not throw a "handler not found" type of error.
-      // void handlers return undefined; non-void return a value — both are fine.
-      await handleRequest(req).catch((_err: unknown) => {
-        // A handler that exists but whose service throws is still routed correctly.
-        // We only fail if handler lookup itself throws (e.g. undefined handler).
-        // In practice all services are spied above, so no throws expected here.
-      });
+      await handleRequest(req);
     }
+
+    // Assert that the correct service was reached for a representative sample
+    // of each handler group. If any handler is wired to the wrong function (or
+    // missing), these spy call-count checks will catch it.
+    expect(spies.listCookies).toHaveBeenCalled();
+    expect(spies.setCookie).toHaveBeenCalled();
+    expect(spies.deleteCookie).toHaveBeenCalled();
+    expect(spies.deleteAllForSite).toHaveBeenCalled();
+    expect(spies.importCookies).toHaveBeenCalled();
+    expect(spies.exportCookies).toHaveBeenCalled();
+    expect(spies.listProfiles).toHaveBeenCalled();
+    expect(spies.captureProfile).toHaveBeenCalled();
+    expect(switchSpies.switchToProfile).toHaveBeenCalled();
+    expect(switchSpies.restoreAdditive).toHaveBeenCalled();
+    expect(spies.deleteProfile).toHaveBeenCalled();
+    expect(spies.shouldPromptUpsell).toHaveBeenCalled();
+    expect(switchSpies.listSnapshots).toHaveBeenCalled();
+    expect(switchSpies.restoreSnapshotAsSwitch).toHaveBeenCalled();
+    expect(exportSpies.exportStorageStateJson).toHaveBeenCalled();
+    expect(exportSpies.exportPuppeteerSnippet).toHaveBeenCalled();
+    expect(exportSpies.exportSeleniumSnippet).toHaveBeenCalled();
+    expect(exportSpies.exportCurlSnippet).toHaveBeenCalled();
+    expect(permSpies.listGrantedOrigins).toHaveBeenCalled();
+    expect(permSpies.requestOrigin).toHaveBeenCalled();
+    expect(permSpies.revokeOrigin).toHaveBeenCalled();
+    expect(settingsSpies.getSettings).toHaveBeenCalled();
+    expect(settingsSpies.patchSettings).toHaveBeenCalled();
+    expect(entSpies.getEntitlement).toHaveBeenCalled();
+    expect(entSpies.activateLicense).toHaveBeenCalled();
+    expect(entSpies.startCheckout).toHaveBeenCalled();
   });
 
   it('every type in ALL_TYPES appears in the minimalRequests list (coverage guard)', () => {
     const representedTypes = new Set<string>([
-      'cookies/list', 'cookies/set', 'cookies/delete', 'cookies/deleteAll',
-      'cookies/import', 'cookies/export', 'profiles/list', 'profiles/capture',
-      'profiles/switch', 'profiles/restore', 'profiles/delete', 'profiles/shouldPromptUpsell',
-      'snapshots/list', 'snapshots/restore', 'export/playwright', 'export/puppeteer',
-      'export/selenium', 'export/curl', 'permissions/list', 'permissions/request',
-      'permissions/revoke', 'settings/get', 'settings/patch', 'entitlement/get',
-      'entitlement/activate', 'entitlement/startCheckout',
+      'cookies/list',
+      'cookies/set',
+      'cookies/delete',
+      'cookies/deleteAll',
+      'cookies/import',
+      'cookies/export',
+      'profiles/list',
+      'profiles/capture',
+      'profiles/switch',
+      'profiles/restore',
+      'profiles/delete',
+      'profiles/shouldPromptUpsell',
+      'snapshots/list',
+      'snapshots/restore',
+      'export/playwright',
+      'export/puppeteer',
+      'export/selenium',
+      'export/curl',
+      'permissions/list',
+      'permissions/request',
+      'permissions/revoke',
+      'settings/get',
+      'settings/patch',
+      'entitlement/get',
+      'entitlement/activate',
+      'entitlement/startCheckout',
     ]);
     for (const t of ALL_TYPES) {
       expect(representedTypes.has(t)).toBe(true);
@@ -635,8 +703,9 @@ describe('router: requireProfile guard', () => {
 
   it('export/curl: throws UserFacingError when getProfile returns undefined', async () => {
     vi.spyOn(profileRepo, 'getProfile').mockResolvedValue(undefined);
-    await expect(
-      handleRequest({ type: 'export/curl', profileId: 'ghost' }),
-    ).rejects.toMatchObject({ name: 'UserFacingError', message: 'Profile not found' });
+    await expect(handleRequest({ type: 'export/curl', profileId: 'ghost' })).rejects.toMatchObject({
+      name: 'UserFacingError',
+      message: 'Profile not found',
+    });
   });
 });

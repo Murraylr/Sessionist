@@ -15,7 +15,15 @@ import { SiteAccessView } from '@/ui/views/SiteAccessView';
 import { SettingsView } from '@/ui/views/SettingsView';
 import { useStore } from '@/state/store';
 import { control } from '../harness/fakeChrome';
-import { makeCookie, makeProfile, makeSettings, makeEntitlement, mockSendMessage, resetStore, stubMatchMedia } from './helpers';
+import {
+  makeCookie,
+  makeProfile,
+  makeSettings,
+  makeEntitlement,
+  mockSendMessage,
+  resetStore,
+  stubMatchMedia,
+} from './helpers';
 
 // App uses useTheme which calls window.matchMedia — jsdom doesn't provide it.
 beforeAll(() => stubMatchMedia());
@@ -72,7 +80,9 @@ describe('Accessibility: profile delete buttons have aria-label', () => {
     mockSendMessage({ 'profiles/list': () => [p], 'snapshots/list': () => [] });
     render(<ProfilesView />);
     await waitFor(() => screen.getByText('admin session'));
-    expect(screen.getByRole('button', { name: /Delete profile admin session/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Delete profile admin session/i }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -115,7 +125,7 @@ describe('Accessibility: form inputs have accessible labels', () => {
     const importBtn = screen.getByRole('button', { name: 'Import' });
     importBtn.click();
     await waitFor(() =>
-      expect(screen.getByRole('textbox', { name: /Cookie import JSON/i })).toBeInTheDocument()
+      expect(screen.getByRole('textbox', { name: /Cookie import JSON/i })).toBeInTheDocument(),
     );
   });
 });
@@ -135,7 +145,7 @@ describe('Accessibility: export output textarea has aria-label', () => {
     });
     render(<ExportView />);
     await waitFor(() =>
-      expect(screen.getByRole('textbox', { name: /Export output/i })).toBeInTheDocument()
+      expect(screen.getByRole('textbox', { name: /Export output/i })).toBeInTheDocument(),
     );
   });
 });

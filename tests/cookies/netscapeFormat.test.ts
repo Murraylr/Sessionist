@@ -135,7 +135,8 @@ describe('exportNetscape', () => {
   });
 
   it('uses tab separators between columns', () => {
-    const result = exportNetscape([makeCookie()]);
+    // Use httpOnly:false so the data line does not start with '#HttpOnly_'
+    const result = exportNetscape([makeCookie({ httpOnly: false })]);
     // At least one tab in the data lines
     const lines = result.split('\n').filter((l) => !l.startsWith('#') && l.trim().length > 0);
     expect(lines.length).toBeGreaterThan(0);
@@ -143,9 +144,10 @@ describe('exportNetscape', () => {
   });
 
   it('exports multiple cookies as multiple lines', () => {
+    // Use httpOnly:false so the data lines do not start with '#HttpOnly_'
     const cookies = [
-      makeCookie({ name: 'a' }),
-      makeCookie({ name: 'b' }),
+      makeCookie({ name: 'a', httpOnly: false }),
+      makeCookie({ name: 'b', httpOnly: false }),
     ];
     const result = exportNetscape(cookies);
     expect(result).toContain('a');
@@ -330,5 +332,29 @@ describe('round-trip: exportNetscape → importNetscape', () => {
     expect(imported.length).toBeGreaterThanOrEqual(2);
     expect(imported.some((c) => c.name === 'a' && c.value === 'va')).toBe(true);
     expect(imported.some((c) => c.name === 'b' && c.value === 'vb')).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Gap tests: httpOnly export line format
+// ---------------------------------------------------------------------------
+
+describe('exportNetscape — httpOnly line format (gap)', () => {
+  it('data line for an httpOnly cookie starts with #HttpOnly_ and contains the domain', () => {
+    const result = exportNetscape([makeCookie({ httpOnly: true, domain: 'secure.example.com' })]);
+    const lines = result.split('\n');
+    const httpOnlyLines = lines.filter((l) => l.startsWith('#HttpOnly_'));
+    expect(httpOnlyLines.length).toBeGreaterThan(0);
+    expect(httpOnlyLines[0]).toContain('secure.example.com');
+  });
+
+  it('data line for an httpOnly cookie contains a tab character after #HttpOnly_', () => {
+    const result = exportNetscape([makeCookie({ httpOnly: true, domain: 'example.com' })]);
+    const lines = result.split('\n');
+    const httpOnlyLine = lines.find((l) => l.startsWith('#HttpOnly_'));
+    expect(httpOnlyLine).toBeDefined();
+    // The remainder after '#HttpOnly_' is the tab-separated data line
+    const data = httpOnlyLine!.slice('#HttpOnly_'.length);
+    expect(data).toContain('\t');
   });
 });

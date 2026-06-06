@@ -34,3 +34,6 @@ app.Run();
 
 static IResult NotImplemented(string endpoint) =>
     Results.Json(new { error = "not_implemented", endpoint }, statusCode: 501);
+
+// Test seam: makes Program visible to WebApplicationFactory<Program> in the test project.
+public partial class Program { }

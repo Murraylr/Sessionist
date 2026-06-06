@@ -23,7 +23,9 @@ beforeEach(() => {
 
 describe('UpgradeView: renders Pro features', () => {
   it('shows the Pro pricing heading', () => {
-    mockSendMessage({ 'entitlement/startCheckout': () => ({ checkoutUrl: 'https://checkout.test/' }) });
+    mockSendMessage({
+      'entitlement/startCheckout': () => ({ checkoutUrl: 'https://checkout.test/' }),
+    });
     render(<UpgradeView />);
     expect(screen.getByText(/Sessionist Pro/i)).toBeInTheDocument();
   });
@@ -77,7 +79,9 @@ describe('UpgradeView: Upgrade button', () => {
     render(<UpgradeView />);
     await user.click(screen.getByRole('button', { name: /Upgrade to Pro/i }));
     await waitFor(() => {
-      expect(spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'entitlement/startCheckout')).toBe(true);
+      expect(
+        spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'entitlement/startCheckout'),
+      ).toBe(true);
     });
   });
 

@@ -259,8 +259,11 @@ const cookies = {
             c.name === details.name &&
             urlMatchesCookie(details.url, c) &&
             (details.storeId == null || c.storeId === details.storeId) &&
-            (details.partitionKey === undefined ||
-              partitionEq(c.partitionKey, details.partitionKey as FakeCookie['partitionKey']))
+            // Real Chrome: remove() WITHOUT a partitionKey only matches
+            // unpartitioned cookies; WITH one it matches that partition.
+            (details.partitionKey === undefined
+              ? c.partitionKey == null
+              : partitionEq(c.partitionKey, details.partitionKey as FakeCookie['partitionKey']))
           ),
       );
       return before === state.cookies.length ? null : { url: details.url, name: details.name };

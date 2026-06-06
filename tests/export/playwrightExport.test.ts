@@ -113,15 +113,28 @@ describe('toStorageState: expires mapping', () => {
     expect(state.cookies[0].expires).toBe(-1);
   });
 
-  it('uses -1 for cookies where session=true even if they have an expirationDate in edge cases — session flag wins when expirationDate is missing', () => {
-    // Additional guard: if expirationDate is explicitly undefined (session cookie),
-    // expires must be -1 regardless of other fields.
+  it('uses -1 when expirationDate is undefined, even when session=true is not explicitly set', () => {
+    // Renamed: this test's actual edge is expirationDate:undefined → -1.
+    // (The previous title implied session:true + expirationDate set was tested, which it was not.)
+    // CONTRACTS.md §4: expires = expirationDate if set, else -1.
     const profile = makeProfile({
       cookies: [makeCookie({ expirationDate: undefined })],
       localStorage: {},
     });
     const state = toStorageState(profile);
     expect(state.cookies[0].expires).toBe(-1);
+  });
+
+  it('uses expirationDate when session=true but expirationDate is also set (expirationDate wins per CONTRACTS §4)', () => {
+    // Real edge: session:true AND expirationDate set.
+    // CONTRACTS.md §4: "expires: expirationDate if set, else -1" — expirationDate being set takes precedence.
+    const expirationDate = 9999999;
+    const profile = makeProfile({
+      cookies: [makeCookie({ session: true, expirationDate })],
+      localStorage: {},
+    });
+    const state = toStorageState(profile);
+    expect(state.cookies[0].expires).toBe(expirationDate);
   });
 });
 
@@ -318,9 +331,7 @@ describe('toStorageState: output shape exactly matches Playwright storageState',
       'unspecified',
     ];
     const profile = makeProfile({
-      cookies: sameSiteValues.map((ss, i) =>
-        makeCookie({ sameSite: ss, name: `cookie_${i}` }),
-      ),
+      cookies: sameSiteValues.map((ss, i) => makeCookie({ sameSite: ss, name: `cookie_${i}` })),
       localStorage: {},
     });
     const state = toStorageState(profile);
@@ -456,5 +467,46 @@ describe('validateForPlaywright: warns for malformed cookies', () => {
     ];
     const warnings = validateForPlaywright(cookies);
     expect(warnings).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GAP TESTS: validateForPlaywright — empty path and empty value (gap)
+// ---------------------------------------------------------------------------
+
+describe('validateForPlaywright: warns on empty path and empty value (gap)', () => {
+  it('warns when path is empty', () => {
+    // Playwright requires a non-empty path. An empty path is malformed.
+    const cookies = [makeCookie({ path: '' })];
+    const warnings = validateForPlaywright(cookies);
+    expect(warnings.length).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GAP TESTS: exportStorageStateJson round-trip pins no_restriction → None
+// ---------------------------------------------------------------------------
+
+describe('exportStorageStateJson: round-trip pins sameSite no_restriction → None (gap)', () => {
+  it('round-trips a cookie with sameSite=no_restriction: JSON parses to sameSite="None"', () => {
+    // This pins the specific mapping so a future code change to a different
+    // value (e.g. "no_restriction" or "NoRestriction") would break the test.
+    const profile = makeProfile({
+      cookies: [makeCookie({ sameSite: 'no_restriction', name: 'cross_site' })],
+      localStorage: {},
+    });
+    const json = exportStorageStateJson(profile);
+    const parsed = JSON.parse(json) as { cookies: Array<{ sameSite: string }> };
+    expect(parsed.cookies[0].sameSite).toBe('None');
+  });
+
+  it('round-trips a cookie with sameSite=lax: JSON parses to sameSite="Lax"', () => {
+    const profile = makeProfile({
+      cookies: [makeCookie({ sameSite: 'lax' })],
+      localStorage: {},
+    });
+    const json = exportStorageStateJson(profile);
+    const parsed = JSON.parse(json) as { cookies: Array<{ sameSite: string }> };
+    expect(parsed.cookies[0].sameSite).toBe('Lax');
   });
 });

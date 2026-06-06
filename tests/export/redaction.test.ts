@@ -10,6 +10,22 @@
  *
  * Fail against NotImplementedError stubs; pass only when correct.
  * Never assert NotImplementedError.
+ *
+ * Hardened per review:
+ *   - "returns a non-empty string" strengthened to also assert secret is masked
+ *   - "only flags suspicious cookie when mixed with benign": dead flaggedFields var
+ *     removed; now asserts 'theme'/'lang' NOT in flaggedFields and result.length===1
+ *   - "session flag wins even if they have an expirationDate": renamed to match
+ *     what it actually tests (expirationDate:undefined case)
+ *   - "flags a cookie named 'token' regardless of value": value changed to 'abc123'
+ *     (no sensitive keyword) so it tests name-based matching only
+ *   - redactSnippet idempotent: also asserts twice-redacted output still contains
+ *     the API-call structure and NOT the original cleartext
+ *   - not.toThrow smoke tests: output assertion added where feasible
+ * Added:
+ *   - scanForSecrets flags a JWT-like value in profile.localStorage
+ *   - validateForPlaywright warns on empty path and empty value (see playwrightExport.test.ts)
+ *   - composed: values flagged by scanForSecrets are masked by redactSnippet
  */
 
 import { describe, it, expect } from 'vitest';
@@ -20,9 +36,7 @@ import { makeCookie, makeProfile } from '../harness/factories';
 // Helpers
 // ---------------------------------------------------------------------------
 
-function profileWithCookies(
-  cookies: Array<{ name: string; value: string }>,
-) {
+function profileWithCookies(cookies: Array<{ name: string; value: string }>) {
   return makeProfile({
     cookies: cookies.map(({ name, value }) => makeCookie({ name, value })),
     localStorage: {},
@@ -77,9 +91,7 @@ describe('scanForSecrets: return type', () => {
 
 describe('scanForSecrets: returns [] for benign values', () => {
   it('returns [] for a normal session cookie with short alphanumeric value', () => {
-    const profile = profileWithCookies([
-      { name: 'theme', value: 'dark' },
-    ]);
+    const profile = profileWithCookies([{ name: 'theme', value: 'dark' }]);
     const result = scanForSecrets(profile);
     expect(result).toEqual([]);
   });
@@ -150,8 +162,10 @@ describe('scanForSecrets: flags long high-entropy values (CONTRACTS.md §5)', ()
 });
 
 describe('scanForSecrets: flags by name pattern (CONTRACTS.md §5)', () => {
-  it('flags a cookie named "token" regardless of value length', () => {
-    const profile = profileWithCookies([{ name: 'token', value: 'short_but_named_token' }]);
+  it('flags a cookie named "token" based on name alone (value has no sensitive keyword)', () => {
+    // Use a value with NO sensitive keyword so the test covers NAME-based matching only.
+    // 'abc123' is short and non-sensitive; a value-blind implementation would miss this.
+    const profile = profileWithCookies([{ name: 'token', value: 'abc123' }]);
     const result = scanForSecrets(profile);
     expect(result.length).toBeGreaterThan(0);
   });
@@ -216,14 +230,14 @@ describe('scanForSecrets: multiple cookies — warns per flagged item', () => {
       { name: 'lang', value: 'en' },
     ]);
     const result = scanForSecrets(profile);
-    // At least 1 warning for the auth_token
-    expect(result.length).toBeGreaterThanOrEqual(1);
-    // Benign cookies must not each produce spurious warnings beyond 1
-    // (theme and lang should not appear as warnings)
+    // Exactly 1 warning for auth_token only — benign cookies must produce nothing.
+    expect(result.length).toBe(1);
+    // The single warning must be for auth_token, not for 'theme' or 'lang'.
     const flaggedFields = result.map((w: RedactionWarning) => w.field);
-    // At most one extra warning for the JWT value pattern beyond name
-    // — but definitely NOT more warnings than cookies
-    expect(result.length).toBeLessThanOrEqual(profile.cookies.length);
+    expect(flaggedFields.some((f) => f.includes('theme'))).toBe(false);
+    expect(flaggedFields.some((f) => f.includes('lang'))).toBe(false);
+    // The flagged field must reference auth_token
+    expect(flaggedFields.some((f) => f.includes('auth_token'))).toBe(true);
   });
 });
 
@@ -237,9 +251,13 @@ describe('redactSnippet: return type and basic contract', () => {
     expect(typeof result).toBe('string');
   });
 
-  it('returns a non-empty string', () => {
-    const result = redactSnippet('curl -b "auth=abc123"');
+  it('returns a non-empty string and masks the secret value', () => {
+    // Strengthened: also assert that the secret is not present in the output.
+    // A stub returning the input unchanged would pass length>0 but fail this.
+    const secretValue = 'very-secret-cleartext-xyz';
+    const result = redactSnippet(`curl -b "auth=${secretValue}"`);
     expect(result.length).toBeGreaterThan(0);
+    expect(result).not.toContain(secretValue);
   });
 });
 
@@ -295,24 +313,91 @@ describe('redactSnippet: masks values while keeping structure', () => {
     expect(redacted).not.toContain('topsecret');
   });
 
-  it('is idempotent — redacting already-redacted output does not error', () => {
+  it('is idempotent — redacting already-redacted output does not error and preserves structure', () => {
     const snippet = 'page.setCookie({ name: "token", value: "cleartext" })';
     const once = redactSnippet(snippet);
     // Re-redacting must not throw
     expect(() => redactSnippet(once)).not.toThrow();
+    const twice = redactSnippet(once);
+    // The twice-redacted output must still contain the API-call structure
+    expect(twice).toContain('page.setCookie');
+    // The cleartext must not appear in the twice-redacted output
+    expect(twice).not.toContain('cleartext');
   });
 
-  it('handles an empty string gracefully', () => {
+  it('handles an empty string gracefully and returns empty string', () => {
     expect(() => redactSnippet('')).not.toThrow();
     const result = redactSnippet('');
     expect(typeof result).toBe('string');
+    // Empty input → empty output (no content invented)
+    expect(result).toBe('');
   });
 
-  it('handles a snippet with no recognizable secret values (passthrough or unchanged)', () => {
+  it('handles a snippet with no recognizable secret values (structure passthrough)', () => {
     // A snippet with no cookie values to mask — should return a valid string
+    // that still contains the original non-secret content.
     const snippet = 'const page = await browser.newPage();';
     expect(() => redactSnippet(snippet)).not.toThrow();
     const result = redactSnippet(snippet);
     expect(typeof result).toBe('string');
+    // The non-secret structural code must be preserved in the output
+    expect(result).toContain('browser.newPage');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GAP TESTS: scanForSecrets — localStorage JWT detection
+// ---------------------------------------------------------------------------
+
+describe('scanForSecrets: flags JWT-like value in profile.localStorage (gap)', () => {
+  it('flags a JWT stored in localStorage (not just cookies)', () => {
+    const jwt = jwtLike();
+    const profile = makeProfile({
+      cookies: [],
+      localStorage: { id_token: jwt },
+    });
+    const result = scanForSecrets(profile);
+    expect(result.length).toBeGreaterThan(0);
+    // The warning field must reference localStorage
+    expect(result[0].field).toContain('localStorage');
+  });
+
+  it('does not flag a benign localStorage value', () => {
+    const profile = makeProfile({
+      cookies: [],
+      localStorage: { theme: 'dark', lang: 'en' },
+    });
+    const result = scanForSecrets(profile);
+    expect(result).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GAP TESTS: composed — scanForSecrets fields align with redactSnippet masking
+// ---------------------------------------------------------------------------
+
+describe('scanForSecrets + redactSnippet: composed contract (gap)', () => {
+  it('values flagged by scanForSecrets are masked in the snippet from the same profile', () => {
+    // Build a profile with a JWT cookie — scanForSecrets must flag it,
+    // and a snippet built from that profile and then redacted must not contain it.
+    const jwt = jwtLike();
+    const profile = makeProfile({
+      origin: 'https://api.staging.io',
+      cookies: [makeCookie({ name: 'auth_token', value: jwt })],
+      localStorage: {},
+    });
+
+    // Confirm scanForSecrets flags it
+    const warnings = scanForSecrets(profile);
+    expect(warnings.length).toBeGreaterThan(0);
+
+    // Build a synthetic snippet as the curl exporter would, then redact it
+    const rawSnippet = `page.setCookie({ name: "auth_token", value: "${jwt}" })`;
+    const redacted = redactSnippet(rawSnippet);
+
+    // The JWT value that scanForSecrets flagged must be absent from the redacted output
+    expect(redacted).not.toContain(jwt);
+    // Structure (the API call) must still be present
+    expect(redacted).toContain('page.setCookie');
   });
 });

@@ -66,10 +66,7 @@ describe('exportPuppeteerSnippet: contains every cookie name and value', () => {
   });
 
   it('includes all cookie values when there are multiple cookies', () => {
-    const profile = profileWith(
-      { name: 'session', value: 's1' },
-      { name: 'csrf', value: 'c1' },
-    );
+    const profile = profileWith({ name: 'session', value: 's1' }, { name: 'csrf', value: 'c1' });
     const snippet = exportPuppeteerSnippet(profile);
     expect(snippet).toContain('s1');
     expect(snippet).toContain('c1');
@@ -130,10 +127,7 @@ describe('exportSeleniumSnippet(python): contains every cookie name and value', 
   });
 
   it('includes all names and values for multiple cookies', () => {
-    const profile = profileWith(
-      { name: 'a', value: 'alpha' },
-      { name: 'b', value: 'beta' },
-    );
+    const profile = profileWith({ name: 'a', value: 'alpha' }, { name: 'b', value: 'beta' });
     const snippet = exportSeleniumSnippet(profile, 'python');
     expect(snippet).toContain('a');
     expect(snippet).toContain('alpha');
@@ -248,10 +242,7 @@ describe('exportCurlSnippet: contains every cookie name and value', () => {
   });
 
   it('includes all cookie values for multiple cookies', () => {
-    const profile = profileWith(
-      { name: 'token', value: 't1' },
-      { name: 'user', value: 'u1' },
-    );
+    const profile = profileWith({ name: 'token', value: 't1' }, { name: 'user', value: 'u1' });
     const snippet = exportCurlSnippet(profile);
     expect(snippet).toContain('t1');
     expect(snippet).toContain('u1');
@@ -267,10 +258,7 @@ describe('exportCurlSnippet: correct cURL API shape (CONTRACTS.md §5)', () => {
   });
 
   it('joins cookies with "; " (semicolon-space) in the -b cookie string', () => {
-    const profile = profileWith(
-      { name: 'a', value: 'alpha' },
-      { name: 'b', value: 'beta' },
-    );
+    const profile = profileWith({ name: 'a', value: 'alpha' }, { name: 'b', value: 'beta' });
     const snippet = exportCurlSnippet(profile);
     // CONTRACTS.md §5: cURL joins cookies as "name=value; name2=value2"
     expect(snippet).toContain('a=alpha; b=beta');
@@ -311,5 +299,44 @@ describe('exportCurlSnippet: edge cases', () => {
   it('handles zero cookies without throwing', () => {
     const profile = makeProfile({ cookies: [], localStorage: {} });
     expect(() => exportCurlSnippet(profile)).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// exportCurlSnippet: request URL uses profile.origin (REAL BUG GUARD)
+// ---------------------------------------------------------------------------
+
+describe('exportCurlSnippet: request URL comes from profile.origin', () => {
+  it('includes profile.origin in the snippet URL (not a hardcoded fallback)', () => {
+    // This test pins that the implementation uses profile.origin as the URL target.
+    // A hardcoded "example.com" would fail this assertion.
+    const profile = makeProfile({
+      origin: 'https://api.staging.io',
+      cookies: [makeCookie({ name: 'sess', value: 'tok' })],
+      localStorage: {},
+    });
+    const snippet = exportCurlSnippet(profile);
+    expect(snippet).toContain('https://api.staging.io');
+  });
+
+  it('two profiles with different origins produce snippets with different URLs', () => {
+    const profile1 = makeProfile({
+      origin: 'https://app.production.com',
+      cookies: [makeCookie({ name: 'auth', value: 'v1' })],
+      localStorage: {},
+    });
+    const profile2 = makeProfile({
+      origin: 'https://dev.internal.io',
+      cookies: [makeCookie({ name: 'auth', value: 'v1' })],
+      localStorage: {},
+    });
+    const snippet1 = exportCurlSnippet(profile1);
+    const snippet2 = exportCurlSnippet(profile2);
+    // Each snippet must target its own origin
+    expect(snippet1).toContain('https://app.production.com');
+    expect(snippet2).toContain('https://dev.internal.io');
+    // And must NOT contain the other's origin
+    expect(snippet1).not.toContain('https://dev.internal.io');
+    expect(snippet2).not.toContain('https://app.production.com');
   });
 });

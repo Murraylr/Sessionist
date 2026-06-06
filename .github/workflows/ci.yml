@@ -20,6 +20,22 @@ jobs:
       - run: npm run format
       - run: npm run build
 
+  # Spec-by-test suite. Currently RED BY DESIGN: tests encode the contract each
+  # feature must satisfy and go green as features are implemented. `continue-on-
+  # error` keeps it informational on the skeleton — remove it (make it a hard
+  # gate) once the suite is green.
+  tests:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
   worker:
     runs-on: ubuntu-latest
     defaults:
@@ -43,3 +59,6 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - run: dotnet build backend/Sessionist.Api/Sessionist.Api.csproj
+      # Backend contract tests — red by design until the Team backend is built.
+      - run: dotnet test backend/Sessionist.Api.Tests/Sessionist.Api.Tests.csproj
+        continue-on-error: true

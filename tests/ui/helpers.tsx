@@ -21,7 +21,9 @@ import { useStore } from '@/state/store';
  * It is idempotent: calling it twice is safe.
  */
 export function stubMatchMedia(defaultMatches = false) {
-  if (!(window as Window & typeof globalThis & { _matchMediaStubbed?: boolean })._matchMediaStubbed) {
+  if (
+    !(window as Window & typeof globalThis & { _matchMediaStubbed?: boolean })._matchMediaStubbed
+  ) {
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       configurable: true,
@@ -31,7 +33,8 @@ export function stubMatchMedia(defaultMatches = false) {
         removeEventListener: vi.fn(),
       }),
     });
-    (window as Window & typeof globalThis & { _matchMediaStubbed?: boolean })._matchMediaStubbed = true;
+    (window as Window & typeof globalThis & { _matchMediaStubbed?: boolean })._matchMediaStubbed =
+      true;
   }
 }
 import type { BgRequest, BgEnvelope, BgResponseMap } from '@/types/messages';
@@ -97,9 +100,7 @@ type HandlerMap = {
 export function mockSendMessage(handlers: HandlerMap) {
   return vi.spyOn(chrome.runtime, 'sendMessage').mockImplementation(async (msg: unknown) => {
     const m = msg as BgRequest;
-    const h = handlers[m.type as BgRequest['type']] as
-      | ((msg: BgRequest) => unknown)
-      | undefined;
+    const h = handlers[m.type as BgRequest['type']] as ((msg: BgRequest) => unknown) | undefined;
     if (!h) return { ok: false, error: `unhandled: ${m.type}` } as BgEnvelope<never>;
     try {
       const value = await h(m as never);

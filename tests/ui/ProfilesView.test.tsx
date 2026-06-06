@@ -11,10 +11,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ProfilesView } from '@/ui/views/ProfilesView';
 import { useStore } from '@/state/store';
-import {
-  makeProfile, makeSnapshot, makeStoreResult,
-  mockSendMessage, resetStore,
-} from './helpers';
+import { makeProfile, makeSnapshot, makeStoreResult, mockSendMessage, resetStore } from './helpers';
 
 function setTabId(id = 5) {
   useStore.setState({ activeTabId: id });
@@ -97,7 +94,9 @@ describe('ProfilesView: Save sends profiles/capture', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => {
-      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'profiles/capture');
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'profiles/capture',
+      );
       expect(call).toBeTruthy();
       expect((call![0] as { name: string }).name).toBe('my profile');
       expect((call![0] as { tabId: number }).tabId).toBe(5);
@@ -118,7 +117,11 @@ describe('ProfilesView: Save sends profiles/capture', () => {
     await user.type(screen.getByLabelText(/Profile name/i), 'p');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => {
-      expect(spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'profiles/shouldPromptUpsell')).toBe(true);
+      expect(
+        spy.mock.calls.some(
+          (c) => (c[0] as { type: string }).type === 'profiles/shouldPromptUpsell',
+        ),
+      ).toBe(true);
     });
   });
 
@@ -182,7 +185,9 @@ describe('ProfilesView: Switch sends profiles/switch', () => {
 
     await user.click(screen.getByRole('button', { name: 'Switch' }));
     await waitFor(() => {
-      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'profiles/switch');
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'profiles/switch',
+      );
       expect(call).toBeTruthy();
       expect((call![0] as { profileId: string }).profileId).toBe('prof-1');
       expect((call![0] as { tabId: number }).tabId).toBe(5);
@@ -252,7 +257,9 @@ describe('ProfilesView: Restore sends profiles/restore', () => {
     await waitFor(() => screen.getByText('user B'));
     await user.click(screen.getByRole('button', { name: 'Restore' }));
     await waitFor(() => {
-      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'profiles/restore');
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'profiles/restore',
+      );
       expect(call).toBeTruthy();
       expect((call![0] as { profileId: string }).profileId).toBe('prof-2');
     });
@@ -276,7 +283,9 @@ describe('ProfilesView: Delete sends profiles/delete', () => {
     await waitFor(() => screen.getByText('to delete'));
     await user.click(screen.getByRole('button', { name: /Delete profile to delete/i }));
     await waitFor(() => {
-      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'profiles/delete');
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'profiles/delete',
+      );
       expect(call).toBeTruthy();
       expect((call![0] as { profileId: string }).profileId).toBe('del-1');
     });
@@ -287,7 +296,9 @@ describe('ProfilesView: Delete sends profiles/delete', () => {
     mockSendMessage({ 'profiles/list': () => [p], 'snapshots/list': () => [] });
     render(<ProfilesView />);
     await waitFor(() => screen.getByText('aria profile'));
-    expect(screen.getByRole('button', { name: /Delete profile aria profile/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Delete profile aria profile/i }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -297,7 +308,11 @@ describe('ProfilesView: Delete sends profiles/delete', () => {
 
 describe('ProfilesView: snapshots list renders and Restore sends snapshots/restore', () => {
   it('renders the recovery snapshots section when snapshots exist', async () => {
-    const snap = makeSnapshot({ id: 'snap-1', origin: 'https://example.com', reason: 'pre-switch' });
+    const snap = makeSnapshot({
+      id: 'snap-1',
+      origin: 'https://example.com',
+      reason: 'pre-switch',
+    });
     mockSendMessage({
       'profiles/list': () => [],
       'snapshots/list': () => [snap],
@@ -323,7 +338,9 @@ describe('ProfilesView: snapshots list renders and Restore sends snapshots/resto
     await waitFor(() => screen.getByText(/Recovery snapshots/i));
     await user.click(screen.getByRole('button', { name: 'Restore' }));
     await waitFor(() => {
-      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'snapshots/restore');
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'snapshots/restore',
+      );
       expect(call).toBeTruthy();
       expect((call![0] as { snapshotId: string }).snapshotId).toBe('snap-42');
     });

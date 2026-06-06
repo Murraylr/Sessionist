@@ -25,7 +25,21 @@ npm run build      # production build -> .output/
 npm run compile    # typecheck only (tsc --noEmit)
 npm run lint       # eslint
 npm run format     # prettier --check (use format:write to fix)
+npm test           # vitest unit + integration suite
+npm run test:coverage
+npm run test:e2e   # Playwright E2E (needs `npm run build` first + a browser)
 ```
+
+### Tests
+
+The repo ships a **spec-by-test** suite (~1100 vitest + 40 .NET + 43 Playwright
+specs) that encodes the PRD contract for every feature. It is **red by design**
+on the skeleton — each test goes green only when its feature is implemented
+correctly, and fails again if an implementation is wrong or an edge case is
+unhandled. When the whole suite is green, the app meets the PRD. See
+[`tests/README.md`](tests/README.md) for layout, the fake-`chrome` harness, and
+per-PRD-section coverage; [`tests/CONTRACTS.md`](tests/CONTRACTS.md) is the
+behavioural source of truth.
 
 CI (`.github/workflows/ci.yml`) runs compile + lint + format + build for the
 extension, typecheck for the worker, and `dotnet build` for the backend. Use

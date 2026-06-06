@@ -46,7 +46,9 @@ describe('SiteAccessView: lists granted origins', () => {
     const spy = mockSendMessage({ 'permissions/list': () => [] });
     render(<SiteAccessView />);
     await waitFor(() => {
-      expect(spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'permissions/list')).toBe(true);
+      expect(
+        spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'permissions/list'),
+      ).toBe(true);
     });
   });
 });
@@ -59,7 +61,9 @@ describe('SiteAccessView: Grant sends permissions/request', () => {
   it('shows the "Grant this site" button when activeOrigin is set', async () => {
     mockSendMessage({ 'permissions/list': () => [] });
     render(<SiteAccessView />);
-    await waitFor(() => expect(screen.getByRole('button', { name: /Grant this site/i })).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Grant this site/i })).toBeInTheDocument(),
+    );
   });
 
   it('does NOT show Grant button when activeOrigin is null', async () => {
@@ -80,7 +84,9 @@ describe('SiteAccessView: Grant sends permissions/request', () => {
     await waitFor(() => screen.getByRole('button', { name: /Grant this site/i }));
     await user.click(screen.getByRole('button', { name: /Grant this site/i }));
     await waitFor(() => {
-      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'permissions/request');
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'permissions/request',
+      );
       expect(call).toBeTruthy();
       expect((call![0] as { origin: string }).origin).toBe('https://example.com');
     });
@@ -95,12 +101,12 @@ describe('SiteAccessView: Grant sends permissions/request', () => {
     render(<SiteAccessView />);
     await waitFor(() => screen.getByRole('button', { name: /Grant this site/i }));
     const listCallsBefore = spy.mock.calls.filter(
-      (c) => (c[0] as { type: string }).type === 'permissions/list'
+      (c) => (c[0] as { type: string }).type === 'permissions/list',
     ).length;
     await user.click(screen.getByRole('button', { name: /Grant this site/i }));
     await waitFor(() => {
       const listCallsAfter = spy.mock.calls.filter(
-        (c) => (c[0] as { type: string }).type === 'permissions/list'
+        (c) => (c[0] as { type: string }).type === 'permissions/list',
       ).length;
       expect(listCallsAfter).toBeGreaterThan(listCallsBefore);
     });
@@ -122,7 +128,9 @@ describe('SiteAccessView: Revoke sends permissions/revoke', () => {
     await waitFor(() => screen.getByText('https://revoke-me.com'));
     await user.click(screen.getByRole('button', { name: 'Revoke' }));
     await waitFor(() => {
-      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'permissions/revoke');
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'permissions/revoke',
+      );
       expect(call).toBeTruthy();
       expect((call![0] as { origin: string }).origin).toBe('https://revoke-me.com');
     });
@@ -136,10 +144,14 @@ describe('SiteAccessView: Revoke sends permissions/revoke', () => {
     const user = userEvent.setup();
     render(<SiteAccessView />);
     await waitFor(() => screen.getByText('https://revoke-me.com'));
-    const before = spy.mock.calls.filter((c) => (c[0] as { type: string }).type === 'permissions/list').length;
+    const before = spy.mock.calls.filter(
+      (c) => (c[0] as { type: string }).type === 'permissions/list',
+    ).length;
     await user.click(screen.getByRole('button', { name: 'Revoke' }));
     await waitFor(() => {
-      const after = spy.mock.calls.filter((c) => (c[0] as { type: string }).type === 'permissions/list').length;
+      const after = spy.mock.calls.filter(
+        (c) => (c[0] as { type: string }).type === 'permissions/list',
+      ).length;
       expect(after).toBeGreaterThan(before);
     });
   });
@@ -153,6 +165,8 @@ describe('SiteAccessView: privacy copy', () => {
   it('shows per-origin access explanation', async () => {
     mockSendMessage({ 'permissions/list': () => [] });
     render(<SiteAccessView />);
-    await waitFor(() => expect(screen.getByText(/only touches sites you explicitly grant/i)).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText(/only touches sites you explicitly grant/i)).toBeInTheDocument(),
+    );
   });
 });

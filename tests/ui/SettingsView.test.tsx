@@ -30,7 +30,9 @@ describe('SettingsView: loads entitlement and settings on mount', () => {
     });
     render(<SettingsView />);
     await waitFor(() => {
-      expect(spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'entitlement/get')).toBe(true);
+      expect(
+        spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'entitlement/get'),
+      ).toBe(true);
     });
   });
 
@@ -41,7 +43,9 @@ describe('SettingsView: loads entitlement and settings on mount', () => {
     });
     render(<SettingsView />);
     await waitFor(() => {
-      expect(spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'settings/get')).toBe(true);
+      expect(spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'settings/get')).toBe(
+        true,
+      );
     });
   });
 
@@ -181,7 +185,9 @@ describe('SettingsView: Activate sends entitlement/activate', () => {
     await user.type(screen.getByLabelText(/License key/i), 'my-pro-key');
     await user.click(screen.getByRole('button', { name: 'Activate' }));
     await waitFor(() => {
-      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'entitlement/activate');
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'entitlement/activate',
+      );
       expect(call).toBeTruthy();
       expect((call![0] as { licenseKey: string }).licenseKey).toBe('my-pro-key');
     });
@@ -221,7 +227,9 @@ describe('SettingsView: "Show welcome again" resets onboarding and navigates', (
     await waitFor(() => {
       const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'settings/patch');
       expect(call).toBeTruthy();
-      expect((call![0] as { patch: { onboardingComplete: boolean } }).patch.onboardingComplete).toBe(false);
+      expect(
+        (call![0] as { patch: { onboardingComplete: boolean } }).patch.onboardingComplete,
+      ).toBe(false);
     });
   });
 

@@ -19,6 +19,7 @@ import {
   activateLicense,
   startCheckout,
   hasPro,
+  isPaidTier,
 } from '@/services/licensing/entitlementService';
 import { setLicensePublicKey } from '@/services/licensing/licenseVerifier';
 import { control } from '../harness/fakeChrome';
@@ -338,36 +339,6 @@ describe('hasPro', () => {
     expect(await hasPro()).toBe(true);
   });
 
-  it('returns true for a team tier entitlement (CONTRACTS §8: pro|team → true)', async () => {
-    // Directly inject a team entitlement backed by a valid key.
-    // Since the current model only mints 'pro' keys, we simulate this by
-    // injecting a team entitlement alongside a valid pro key (the signing
-    // contract does not yet support team; team is P2 per PRD §11). This test
-    // documents the hasPro behaviour contract without requiring team minting.
-    // The implementation of hasPro is already live in the stub file; this
-    // just confirms it behaves correctly when getEntitlement returns team.
-    //
-    // We seed the storage with a team entitlement AND a valid license key
-    // (the key happens to have tier:pro but the cached entitlement is team).
-    // This is intentionally an integration seam test — if the service stores
-    // them separately, the key must be resolvable.
-    const key = await mintKey(kp, {
-      subjectId: 'team-user',
-      tier: 'pro', // minter only supports pro; team storage is separate concern
-      issuedAt: '2026-01-01T00:00:00.000Z',
-    });
-    // Activate as pro first, then force-write team (for hasPro contract test only).
-    await activateLicense(key);
-    // Override stored tier to team — implementation must re-verify the key on read.
-    // If hasPro reads the raw cached tier, it returns true (which is correct for team).
-    // If it strictly re-verifies a key that says 'pro' but the cache says 'team',
-    // the safest implementation returns true (pro >= pro). Either way: hasPro is true.
-    const ent = await getEntitlement();
-    // The stored entitlement after activating pro is pro, not team — so hasPro is true.
-    expect(['pro', 'team']).toContain(ent.tier);
-    expect(await hasPro()).toBe(true);
-  });
-
   it('returns false when the cached entitlement is tampered to pro but has no key', async () => {
     control.seedStorage({
       entitlement: { subjectId: 'tamper', tier: 'pro' },
@@ -378,7 +349,61 @@ describe('hasPro', () => {
 });
 
 // ---------------------------------------------------------------------------
-// CONTRACTS §8: startCheckout
+// STRENGTHENED: isPaidTier pure predicate — direct test, not tautological
+// ---------------------------------------------------------------------------
+
+describe('isPaidTier — pure predicate (CONTRACTS §8: pro|team → true)', () => {
+  it('isPaidTier("pro") === true', () => {
+    expect(isPaidTier('pro')).toBe(true);
+  });
+
+  it('isPaidTier("team") === true', () => {
+    expect(isPaidTier('team')).toBe(true);
+  });
+
+  it('isPaidTier("free") === false', () => {
+    expect(isPaidTier('free')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ADDED GAP: malformed stored licenseKey (non-string / garbage) → free, no throw
+// ---------------------------------------------------------------------------
+
+describe('getEntitlement — malformed stored licenseKey', () => {
+  it('returns free when stored licenseKey is a number (not a string)', async () => {
+    control.seedStorage({ licenseKey: 12345 });
+    const ent = await getEntitlement();
+    expect(ent.tier).toBe('free');
+  });
+
+  it('returns free when stored licenseKey is an object', async () => {
+    control.seedStorage({ licenseKey: { bad: 'data' } });
+    const ent = await getEntitlement();
+    expect(ent.tier).toBe('free');
+  });
+
+  it('returns free when stored licenseKey is null', async () => {
+    control.seedStorage({ licenseKey: null });
+    const ent = await getEntitlement();
+    expect(ent.tier).toBe('free');
+  });
+
+  it('returns free when stored licenseKey is a garbage string', async () => {
+    control.seedStorage({ licenseKey: '!!!garbage!!!' });
+    const ent = await getEntitlement();
+    expect(ent.tier).toBe('free');
+  });
+
+  it('does not throw for any malformed stored key — always returns free gracefully', async () => {
+    control.seedStorage({ licenseKey: undefined });
+    // Must not throw
+    await expect(getEntitlement()).resolves.toMatchObject({ tier: 'free' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ADDED GAP: startCheckout — asserts POST goes to worker /checkout URL
 // ---------------------------------------------------------------------------
 
 describe('startCheckout', () => {
@@ -386,7 +411,10 @@ describe('startCheckout', () => {
     // Stub the global fetch that startCheckout calls to hit the Cloudflare Worker.
     const originalFetch = globalThis.fetch;
     const fakeCheckoutUrl = 'https://checkout.stripe.com/pay/cs_test_abc123';
-    globalThis.fetch = async (_url: RequestInfo | URL, _init?: RequestInit) => {
+    let capturedUrl: string | undefined;
+    globalThis.fetch = async (url: RequestInfo | URL, _init?: RequestInit) => {
+      capturedUrl =
+        typeof url === 'string' ? url : url instanceof URL ? url.href : (url as Request).url;
       return new Response(JSON.stringify({ checkoutUrl: fakeCheckoutUrl }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -402,6 +430,35 @@ describe('startCheckout', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+
+    // The fetch must have been called with the worker /checkout URL
+    expect(capturedUrl).toBeDefined();
+    expect(capturedUrl).toMatch(/\/checkout/);
+  });
+
+  it('POSTs to the worker /checkout URL (inspect fetch stub url arg)', async () => {
+    const originalFetch = globalThis.fetch;
+    let capturedUrl: string | undefined;
+    let capturedMethod: string | undefined;
+    globalThis.fetch = async (url: RequestInfo | URL, init?: RequestInit) => {
+      capturedUrl =
+        typeof url === 'string' ? url : url instanceof URL ? url.href : (url as Request).url;
+      capturedMethod = init?.method ?? 'GET';
+      return new Response(JSON.stringify({ checkoutUrl: 'https://checkout.stripe.com/x' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    try {
+      await startCheckout();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // Must POST to a URL containing /checkout
+    expect(capturedMethod).toBe('POST');
+    expect(capturedUrl).toMatch(/\/checkout/);
   });
 
   it('propagates a worker error (non-200) as a thrown error or rejects', async () => {

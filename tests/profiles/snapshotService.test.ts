@@ -14,11 +14,7 @@ import { getSnapshot } from '@/services/storage/profileRepository';
 // Helpers
 // ---------------------------------------------------------------------------
 
-function grantedTab(
-  url: string,
-  ls: Record<string, string> = {},
-  ss: Record<string, string> = {},
-) {
+function grantedTab(url: string, ls: Record<string, string> = {}, ss: Record<string, string> = {}) {
   control.grantOrigin(new URL(url).origin + '/*');
   return control.addTab({ url, localStorage: ls, sessionStorage: ss });
 }
@@ -79,7 +75,10 @@ describe('takeSnapshot — shape guarantees', () => {
 
 describe('takeSnapshot — captures current state', () => {
   it('captures cookies present for the origin', async () => {
-    seedOriginCookies('example.com', [['sess', 'abc'], ['pref', 'dark']]);
+    seedOriginCookies('example.com', [
+      ['sess', 'abc'],
+      ['pref', 'dark'],
+    ]);
     const tab = grantedTab('https://example.com/');
     const snap = await takeSnapshot('https://example.com', tab.id, 'pre-switch');
     const names = snap.cookies.map((c) => c.name);
@@ -184,7 +183,9 @@ describe('restoreSnapshotAsSwitch — returns SwitchResult', () => {
     // Wipe the tab's storage.
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: () => { window.localStorage.clear(); },
+      func: () => {
+        window.localStorage.clear();
+      },
     });
 
     await restoreSnapshotAsSwitch(snap.id, tab.id);
@@ -194,9 +195,7 @@ describe('restoreSnapshotAsSwitch — returns SwitchResult', () => {
 
   it('rejects with an error for a non-existent snapshotId', async () => {
     const tab = grantedTab('https://example.com/');
-    await expect(
-      restoreSnapshotAsSwitch('does-not-exist', tab.id),
-    ).rejects.toThrow();
+    await expect(restoreSnapshotAsSwitch('does-not-exist', tab.id)).rejects.toThrow();
   });
 
   it('results array has at least one StoreResult entry', async () => {

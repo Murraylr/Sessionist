@@ -15,11 +15,7 @@ import { captureProfile, resolveDomainScope } from '@/services/profiles/captureS
 // ---------------------------------------------------------------------------
 
 /** Seed a tab with localStorage / sessionStorage and grant the origin. */
-function makeTab(
-  url: string,
-  ls: Record<string, string> = {},
-  ss: Record<string, string> = {},
-) {
+function makeTab(url: string, ls: Record<string, string> = {}, ss: Record<string, string> = {}) {
   control.grantOrigin(new URL(url).origin + '/*');
   return control.addTab({ url, localStorage: ls, sessionStorage: ss });
 }
@@ -36,10 +32,22 @@ describe('resolveDomainScope', () => {
     expect(scope).toContain('https://example.com');
   });
 
-  it('is idempotent — same origin gives same scope', async () => {
+  it('is idempotent — same origin gives same scope on repeated calls', async () => {
     const a = await resolveDomainScope('https://app.example.com');
     const b = await resolveDomainScope('https://app.example.com');
     expect(a).toEqual(b);
+    // Sorted comparison to ensure order-independent idempotency
+    expect([...a].sort()).toEqual([...b].sort());
+  });
+
+  it('result contains no duplicate origins (deduplication)', async () => {
+    const scope = await resolveDomainScope('https://example.com');
+    // Each origin should appear exactly once
+    const unique = [...new Set(scope)];
+    expect(scope).toHaveLength(unique.length);
+    // And the origin itself must be present exactly once
+    const count = scope.filter((o) => o === 'https://example.com').length;
+    expect(count).toBe(1);
   });
 
   it('different origins give different scopes', async () => {
@@ -167,15 +175,17 @@ describe('captureProfile — cookie capture (CONTRACTS §3)', () => {
   });
 
   it('preserves all cookie fields (name, value, domain, path, secure, httpOnly, sameSite)', async () => {
-    control.seedCookies([{
-      name: 'full',
-      value: 'xyz',
-      domain: 'example.com',
-      path: '/secure',
-      secure: true,
-      httpOnly: true,
-      sameSite: 'strict',
-    }]);
+    control.seedCookies([
+      {
+        name: 'full',
+        value: 'xyz',
+        domain: 'example.com',
+        path: '/secure',
+        secure: true,
+        httpOnly: true,
+        sameSite: 'strict',
+      },
+    ]);
     const tab = makeTab('https://example.com/secure');
     const p = await captureProfile({ name: 'fields', tabId: tab.id });
     const c = p.cookies.find((x) => x.name === 'full');
@@ -224,9 +234,7 @@ describe('captureProfile — web storage capture (CONTRACTS §3)', () => {
     // Do NOT grant the origin. The fake scripting API will throw a permission error.
     control.addTab({ url: 'https://no-permission.com/', id: 99 });
     // captureProfile must propagate the permission error rather than silently skipping.
-    await expect(
-      captureProfile({ name: 'no-perm', tabId: 99 }),
-    ).rejects.toThrow();
+    await expect(captureProfile({ name: 'no-perm', tabId: 99 })).rejects.toThrow();
   });
 });
 
@@ -243,12 +251,14 @@ describe('captureProfile — IndexedDB notice (CONTRACTS §3 / PRD §9.2)', () =
     expect(notice).toBeDefined();
   });
 
-  it('the indexedDB notice has a non-empty reason string', async () => {
+  it('the indexedDB notice reason explicitly mentions IndexedDB', async () => {
     const tab = makeTab('https://example.com/');
     const p = await captureProfile({ name: 'idb-reason', tabId: tab.id });
     const notice = p.unsupportedStores!.find((n) => n.store === 'indexedDB');
     expect(typeof notice!.reason).toBe('string');
     expect(notice!.reason.length).toBeGreaterThan(0);
+    // The reason must explicitly mention IndexedDB — a generic "not supported" is not enough
+    expect(notice!.reason).toMatch(/IndexedDB/i);
   });
 });
 
@@ -274,9 +284,7 @@ describe('captureProfile — non-active origin web storage disclosure (CONTRACTS
     // limitation explicitly.
     const hasDisclosure =
       p.unsupportedStores?.some((n) => n.reason.toLowerCase().includes('auth.example.com')) ||
-      p.unsupportedStores?.some(
-        (n) => n.store === 'localStorage' || n.store === 'sessionStorage',
-      );
+      p.unsupportedStores?.some((n) => n.store === 'localStorage' || n.store === 'sessionStorage');
     expect(hasDisclosure).toBe(true);
   });
 });

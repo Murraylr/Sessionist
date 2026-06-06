@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Integration / contract test project for Sessionist.Api (PRD §9.7 / §13.9 / §13.10).
+    Tests are written as EXPECTED behaviour and fail against the current 501 stubs.
+    They pass once each endpoint is fully implemented.
+    The /health test passes now to confirm the harness itself works.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <!-- Treat warning as errors only for test code, not inherited -->
+    <NoWarn>CS8618</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- In-memory host for integration testing -->
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.0" />
+
+    <!-- xUnit framework -->
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.0">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
+
+    <!-- Fluent assertion helper -->
+    <PackageReference Include="FluentAssertions" Version="7.2.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Reference the API project so WebApplicationFactory can discover it -->
+    <ProjectReference Include="..\Sessionist.Api\Sessionist.Api.csproj" />
+  </ItemGroup>
+
+</Project>

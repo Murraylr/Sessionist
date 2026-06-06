@@ -15,6 +15,7 @@ import {
   updateProfileMeta,
   shouldPromptUpsell,
 } from '@/services/profiles/profileService';
+import { patchSettings } from '@/services/storage/settingsRepository';
 import { makeProfile, makeCookie } from '../harness/factories';
 
 // ---------------------------------------------------------------------------
@@ -212,9 +213,7 @@ describe('updateProfileMeta', () => {
   });
 
   it('rejects for a non-existent profile id', async () => {
-    await expect(
-      updateProfileMeta('ghost-id', { name: 'irrelevant' }),
-    ).rejects.toThrow();
+    await expect(updateProfileMeta('ghost-id', { name: 'irrelevant' })).rejects.toThrow();
   });
 
   it('non-meta fields (cookies, localStorage) are not modified by updateProfileMeta', async () => {
@@ -291,5 +290,24 @@ describe('shouldPromptUpsell (CONTRACTS §11 / PRD §9.2)', () => {
     const prompt = await shouldPromptUpsell();
     // Prompt is a boolean signal — not an Error, not a thrown exception.
     expect(typeof prompt).toBe('boolean');
+  });
+
+  it('respects a non-default freeProfileLimit=2: true at 2 profiles', async () => {
+    /**
+     * CONTRACTS §11: shouldPromptUpsell reads settings.freeProfileLimit (tunable).
+     * Patching to 2 means: true when count >= 2, false when count < 2.
+     */
+    await patchSettings({ freeProfileLimit: 2 });
+    await saveCapturedProfile(baseProfile('p1'));
+    await saveCapturedProfile(baseProfile('p2'));
+    const prompt = await shouldPromptUpsell();
+    expect(prompt).toBe(true);
+  });
+
+  it('respects a non-default freeProfileLimit=2: false at 1 profile (below limit)', async () => {
+    await patchSettings({ freeProfileLimit: 2 });
+    await saveCapturedProfile(baseProfile('p1'));
+    const prompt = await shouldPromptUpsell();
+    expect(prompt).toBe(false);
   });
 });

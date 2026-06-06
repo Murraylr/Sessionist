@@ -51,11 +51,7 @@ describe('captureWebStorage — basic capture', () => {
   });
 
   it('captures both stores together without mixing them', async () => {
-    const tab = grantedTab(
-      'https://example.com/',
-      { ls1: 'lsval' },
-      { ss1: 'ssval' },
-    );
+    const tab = grantedTab('https://example.com/', { ls1: 'lsval' }, { ss1: 'ssval' });
     const snap = await captureWebStorage(tab.id);
     expect(snap.localStorage).toEqual({ ls1: 'lsval' });
     expect(snap.sessionStorage).toEqual({ ss1: 'ssval' });

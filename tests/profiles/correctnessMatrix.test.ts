@@ -140,12 +140,12 @@ describe('Matrix (b): multi-domain SSO', () => {
     // The profile must NOT silently claim it captured localStorage for auth.sso-example.com.
     // Disclosure appears as an UnsupportedStoreNotice or a distinct field.
     const notices = p.unsupportedStores ?? [];
-    const hasDisclosure =
-      notices.some((n) =>
+    const hasDisclosure = notices.some(
+      (n) =>
         n.reason.toLowerCase().includes('auth') ||
         n.store === 'localStorage' ||
         n.store === 'sessionStorage',
-      );
+    );
     expect(hasDisclosure).toBe(true);
   });
 
@@ -268,13 +268,15 @@ describe('Matrix (c): localStorage-token SPA', () => {
 
 describe('Matrix (d): CHIPS/partitioned cookies', () => {
   it('capture records partitionKey on a partitioned cookie', async () => {
-    control.seedCookies([{
-      name: 'chipped',
-      value: 'partitioned_val',
-      domain: 'embedded.example.com',
-      path: '/',
-      partitionKey: { topLevelSite: 'https://host-site.com' },
-    }]);
+    control.seedCookies([
+      {
+        name: 'chipped',
+        value: 'partitioned_val',
+        domain: 'embedded.example.com',
+        path: '/',
+        partitionKey: { topLevelSite: 'https://host-site.com' },
+      },
+    ]);
     const tab = grantAndAddTab('https://embedded.example.com/');
     const p = await captureProfile({ name: 'chips', tabId: tab.id });
     const chipped = p.cookies.find((c) => c.name === 'chipped');
@@ -326,9 +328,9 @@ describe('Matrix (d): CHIPS/partitioned cookies', () => {
     });
     const result = await persistAndSwitch(profile, tab.id);
     expect(result.succeeded).toBe(true);
-    const applied = control.getCookies().find(
-      (c) => c.name === 'chipped' && c.value === 'restored_val',
-    );
+    const applied = control
+      .getCookies()
+      .find((c) => c.name === 'chipped' && c.value === 'restored_val');
     expect(applied).toBeDefined();
     expect(applied!.partitionKey).toBeDefined();
   });

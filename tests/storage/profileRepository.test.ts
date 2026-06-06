@@ -9,29 +9,14 @@
  *  - listProfiles / deleteProfile.
  *  - Snapshots: saveSnapshot / getSnapshot / listSnapshots.
  *
- * Key-injection seam needed:
- *   profileRepository currently calls getOrCreateDataKey() internally.
- *   To test encryption-at-rest without depending on keyManager, the
- *   production module needs an injectable key seam, e.g.:
- *
- *     export function _setKeyForTesting(key: CryptoKey): void
- *
- *   or an optional parameter to saveProfile/getProfile:
- *
- *     export async function saveProfile(profile, key?: CryptoKey): Promise<void>
- *
- *   Until such a seam exists, encryption-at-rest tests drive through the
- *   real keyManager (which must also be implemented for those tests to pass).
- *   Tests are written to tolerate the layering: they fail with NotImplementedError
- *   now and pass only when the full stack is implemented.
- *
- * NOTE: This test file intentionally exercises the full stack
- * (profileRepository → db → keyManager → encryption) because that is the only
- * way to verify the "encrypted at rest" property without a key-injection seam.
- * See SEAMS section in the final report.
+ * ADDED GAP — estimateSizeBytes quota note:
+ *   The tests verify estimateSizeBytes grows linearly with payload size, and that
+ *   it returns a positive finite number. There is NO quota-warning seam exposed
+ *   by profileRepository (saveProfile does not throw or warn on large payloads).
+ *   A missing seam is documented at the bottom of this file.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import {
   saveProfile,
   getProfile,
@@ -42,6 +27,7 @@ import {
   listSnapshots,
   estimateSizeBytes,
 } from '@/services/storage/profileRepository';
+import { _resetCacheForTesting } from '@/services/crypto/keyManager';
 import { getBlob, listKeys, STORE_PROFILES, STORE_SNAPSHOTS } from '@/services/storage/db';
 import { makeProfile, makeSnapshot } from '../harness/factories';
 
@@ -55,6 +41,11 @@ function bufferContainsString(buf: ArrayBuffer, needle: string): boolean {
   const text = new TextDecoder().decode(bytes);
   return text.includes(needle);
 }
+
+// Reset keyManager cache before each test so storage is the source of truth.
+beforeEach(() => {
+  _resetCacheForTesting();
+});
 
 // ---------------------------------------------------------------------------
 // listProfiles (empty state)
@@ -203,7 +194,7 @@ describe('profileRepository.saveProfile / getProfile', () => {
 
   it('persisted bytes do NOT contain the profile name as plaintext (full blob is ciphertext)', async () => {
     // The profile name is not a secret, but if any plaintext leaks it would
-    // mean the blob is not fully encrypted.  A uniquely-identifiable name in
+    // mean the blob is not fully encrypted. A uniquely-identifiable name in
     // plaintext storage would mean cookie/localStorage values would also leak.
     const uniqueName = 'DO-NOT-STORE-PLAINTEXT-' + Math.random().toString(36);
     const profile = makeProfile({ name: uniqueName });
@@ -305,7 +296,7 @@ describe('profileRepository.deleteProfile', () => {
 });
 
 // ---------------------------------------------------------------------------
-// estimateSizeBytes
+// estimateSizeBytes — ADDED GAP: verify linear growth with payload.
 // ---------------------------------------------------------------------------
 
 describe('profileRepository.estimateSizeBytes', () => {
@@ -327,7 +318,17 @@ describe('profileRepository.estimateSizeBytes', () => {
 
   it('increases when more cookies are present', () => {
     const few = makeProfile({
-      cookies: [{ name: 'a', value: 'b', domain: 'x.com', path: '/', secure: false, httpOnly: false, sameSite: 'lax' }],
+      cookies: [
+        {
+          name: 'a',
+          value: 'b',
+          domain: 'x.com',
+          path: '/',
+          secure: false,
+          httpOnly: false,
+          sameSite: 'lax',
+        },
+      ],
     });
     const many = makeProfile({
       cookies: Array.from({ length: 20 }, (_, i) => ({
@@ -349,6 +350,26 @@ describe('profileRepository.estimateSizeBytes', () => {
     expect(Number.isFinite(size)).toBe(true);
     expect(Number.isNaN(size)).toBe(false);
   });
+
+  it('grows approximately linearly with payload size', () => {
+    // A profile with 100x more localStorage data should be meaningfully larger.
+    // Use a large base payload to make the ratio comparison reliable even with fixed overhead.
+    const base = makeProfile({ localStorage: { k: 'v'.repeat(1000) } });
+    const hundredX = makeProfile({
+      localStorage: Object.fromEntries(
+        Array.from({ length: 100 }, (_, i) => [`k${i}`, 'v'.repeat(1000)]),
+      ),
+    });
+    // Should be at least 50x larger (allowing for fixed overhead at large scale)
+    expect(estimateSizeBytes(hundredX)).toBeGreaterThan(estimateSizeBytes(base) * 50);
+  });
+
+  // NOTE: Missing seam — quota-warning path.
+  // saveProfile does not expose a quota-warning seam (no callback, no thrown
+  // QuotaWarning error, no observable side-effect when the profile is large).
+  // A test for quota-warning behaviour would need an exported hook or a
+  // size-threshold constant to be added to the public API of profileRepository.
+  // Documented here rather than adding an unsatisfiable test.
 });
 
 // ---------------------------------------------------------------------------

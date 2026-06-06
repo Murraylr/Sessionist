@@ -33,9 +33,7 @@ describe('App: routes to onboarding when onboardingComplete is false', () => {
       'settings/get': () => makeSettings({ onboardingComplete: false }),
     });
     render(<App surface="sidepanel" />);
-    await waitFor(() =>
-      expect(screen.getByText(/Welcome to Sessionist/i)).toBeInTheDocument()
-    );
+    await waitFor(() => expect(screen.getByText(/Welcome to Sessionist/i)).toBeInTheDocument());
   });
 
   it('sets view to onboarding in the store', async () => {
@@ -140,7 +138,10 @@ describe('App: renders nav', () => {
     render(<App surface="sidepanel" />);
     await waitFor(() => expect(useStore.getState().settings).toBeTruthy());
     await user.click(screen.getByRole('button', { name: 'Profiles' }));
-    expect(screen.getByRole('button', { name: 'Profiles' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('button', { name: 'Profiles' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
     expect(screen.getByRole('button', { name: 'Cookies' })).not.toHaveAttribute('aria-current');
   });
 });
@@ -183,7 +184,7 @@ describe('App: ErrorBoundary catches a thrown child', () => {
     render(
       <ErrorBoundary>
         <Bomb />
-      </ErrorBoundary>
+      </ErrorBoundary>,
     );
 
     expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
@@ -202,7 +203,7 @@ describe('App: ErrorBoundary catches a thrown child', () => {
     render(
       <ErrorBoundary>
         <Bomb />
-      </ErrorBoundary>
+      </ErrorBoundary>,
     );
 
     expect(screen.getByRole('button', { name: /Try again/i })).toBeInTheDocument();
@@ -222,7 +223,7 @@ describe('App: ErrorBoundary catches a thrown child', () => {
     const { rerender } = render(
       <ErrorBoundary>
         <MaybeBomb />
-      </ErrorBoundary>
+      </ErrorBoundary>,
     );
 
     expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
@@ -235,7 +236,7 @@ describe('App: ErrorBoundary catches a thrown child', () => {
     rerender(
       <ErrorBoundary>
         <MaybeBomb />
-      </ErrorBoundary>
+      </ErrorBoundary>,
     );
     expect(screen.getByText('recovered')).toBeInTheDocument();
     consoleSpy.mockRestore();
