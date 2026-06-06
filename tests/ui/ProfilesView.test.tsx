@@ -623,3 +623,181 @@ describe('ProfilesView: snapshots list renders and Restore sends snapshots/resto
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// unsupportedStores indicator on profile rows (task 6)
+// A profile with unsupportedStores must render a visible indicator
+// naming the store (e.g. "indexedDB") and "not captured".
+// ---------------------------------------------------------------------------
+
+describe('ProfilesView: unsupportedStores renders indicator on profile row', () => {
+  // MU1: unsupportedStores present → indicator appears.
+  it('shows "not captured" indicator for a profile with unsupportedStores', async () => {
+    const p = makeProfile({
+      name: 'partial-profile',
+      unsupportedStores: [{ store: 'indexedDB', reason: 'not accessible from extension' }],
+    });
+    mockSendMessage({ 'profiles/list': () => [p], 'snapshots/list': () => [] });
+    render(<ProfilesView />);
+    await waitFor(() => expect(screen.getByText('partial-profile')).toBeInTheDocument());
+    // "not captured" must appear in the row.
+    expect(screen.getByText(/not captured/i)).toBeInTheDocument();
+    // The store name must appear.
+    expect(screen.getByText(/indexedDB/i)).toBeInTheDocument();
+  });
+
+  // MU2: unsupportedStores absent → no indicator.
+  it('does NOT show "not captured" indicator when unsupportedStores is empty', async () => {
+    const p = makeProfile({ name: 'full-profile', unsupportedStores: [] });
+    mockSendMessage({ 'profiles/list': () => [p], 'snapshots/list': () => [] });
+    render(<ProfilesView />);
+    await waitFor(() => expect(screen.getByText('full-profile')).toBeInTheDocument());
+    expect(screen.queryByText(/not captured/i)).not.toBeInTheDocument();
+  });
+
+  // MU3: unsupportedStores undefined → no indicator.
+  it('does NOT show "not captured" indicator when unsupportedStores is undefined', async () => {
+    const p = makeProfile({ name: 'legacy-profile' });
+    delete (p as Partial<typeof p>).unsupportedStores;
+    mockSendMessage({ 'profiles/list': () => [p], 'snapshots/list': () => [] });
+    render(<ProfilesView />);
+    await waitFor(() => expect(screen.getByText('legacy-profile')).toBeInTheDocument());
+    expect(screen.queryByText(/not captured/i)).not.toBeInTheDocument();
+  });
+
+  // MU4: cacheStorage also shows as indicator.
+  it('shows the store name for cacheStorage unsupported store', async () => {
+    const p = makeProfile({
+      name: 'cache-profile',
+      unsupportedStores: [{ store: 'cacheStorage', reason: 'unreadable' }],
+    });
+    mockSendMessage({ 'profiles/list': () => [p], 'snapshots/list': () => [] });
+    render(<ProfilesView />);
+    await waitFor(() => expect(screen.getByText('cache-profile')).toBeInTheDocument());
+    expect(screen.getByText(/cacheStorage/i)).toBeInTheDocument();
+  });
+
+  // MU5: multiple unsupported stores — all listed.
+  it('lists all unsupported store names when there are multiple', async () => {
+    const p = makeProfile({
+      name: 'multi-gap',
+      unsupportedStores: [
+        { store: 'indexedDB', reason: 'blocked' },
+        { store: 'cacheStorage', reason: 'opaque' },
+      ],
+    });
+    mockSendMessage({ 'profiles/list': () => [p], 'snapshots/list': () => [] });
+    render(<ProfilesView />);
+    await waitFor(() => expect(screen.getByText('multi-gap')).toBeInTheDocument());
+    expect(screen.getByText(/indexedDB/i)).toBeInTheDocument();
+    expect(screen.getByText(/cacheStorage/i)).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Per-store SwitchResult rows (task 7)
+// After a switch, BOTH rows (failed + not-captured) must render with store
+// name + status — not just the summary banner.
+// ---------------------------------------------------------------------------
+
+describe('ProfilesView: SwitchResultPanel renders per-store rows', () => {
+  // MR1: both store rows must appear after switch with mixed results.
+  it('renders a row for each store result after a switch', async () => {
+    const p = makeProfile({ name: 'multi-store' });
+    const switchResult = {
+      profileId: p.id,
+      snapshotId: 'snap-1',
+      results: [
+        makeStoreResult({ store: 'cookies', status: 'failed' }),
+        makeStoreResult({ store: 'indexedDB', status: 'not-captured' }),
+      ],
+      succeeded: false,
+    };
+    mockSendMessage({
+      'profiles/list': () => [p],
+      'snapshots/list': () => [],
+      'profiles/switch': () => switchResult,
+    });
+    const user = userEvent.setup();
+    render(<ProfilesView />);
+    await waitFor(() => expect(screen.getByText('multi-store')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Switch' }));
+    // Both store names must appear.
+    await waitFor(() => expect(screen.getByText('cookies')).toBeInTheDocument());
+    expect(screen.getByText('indexedDB')).toBeInTheDocument();
+  });
+
+  // MR2: status values must be rendered per row, not just the banner.
+  it('renders status text for each store row', async () => {
+    const p = makeProfile({ name: 'status-check' });
+    const switchResult = {
+      profileId: p.id,
+      snapshotId: 'snap-2',
+      results: [
+        makeStoreResult({ store: 'cookies', status: 'failed' }),
+        makeStoreResult({ store: 'indexedDB', status: 'not-captured' }),
+      ],
+      succeeded: false,
+    };
+    mockSendMessage({
+      'profiles/list': () => [p],
+      'snapshots/list': () => [],
+      'profiles/switch': () => switchResult,
+    });
+    const user = userEvent.setup();
+    render(<ProfilesView />);
+    await waitFor(() => expect(screen.getByText('status-check')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Switch' }));
+    await waitFor(() => expect(screen.getByText('failed')).toBeInTheDocument());
+    expect(screen.getByText('not-captured')).toBeInTheDocument();
+  });
+
+  // MR3: a single-store result renders its row.
+  it('renders the single store row when only one result is returned', async () => {
+    const p = makeProfile({ name: 'single-store' });
+    const switchResult = {
+      profileId: p.id,
+      snapshotId: 'snap-3',
+      results: [makeStoreResult({ store: 'cookies', status: 'applied' })],
+      succeeded: true,
+    };
+    mockSendMessage({
+      'profiles/list': () => [p],
+      'snapshots/list': () => [],
+      'profiles/switch': () => switchResult,
+    });
+    const user = userEvent.setup();
+    render(<ProfilesView />);
+    await waitFor(() => expect(screen.getByText('single-store')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Switch' }));
+    await waitFor(() => expect(screen.getByText('cookies')).toBeInTheDocument());
+    expect(screen.getByText('applied')).toBeInTheDocument();
+  });
+
+  // MR4: all three expected stores render when switch has 3 results.
+  it('renders all three store rows when switch returns 3 results', async () => {
+    const p = makeProfile({ name: 'three-stores' });
+    const switchResult = {
+      profileId: p.id,
+      snapshotId: 'snap-4',
+      results: [
+        makeStoreResult({ store: 'cookies', status: 'applied' }),
+        makeStoreResult({ store: 'localStorage', status: 'applied' }),
+        makeStoreResult({ store: 'sessionStorage', status: 'skipped' }),
+      ],
+      succeeded: true,
+    };
+    mockSendMessage({
+      'profiles/list': () => [p],
+      'snapshots/list': () => [],
+      'profiles/switch': () => switchResult,
+    });
+    const user = userEvent.setup();
+    render(<ProfilesView />);
+    await waitFor(() => expect(screen.getByText('three-stores')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Switch' }));
+    await waitFor(() => expect(screen.getByText('cookies')).toBeInTheDocument());
+    expect(screen.getByText('localStorage')).toBeInTheDocument();
+    expect(screen.getByText('sessionStorage')).toBeInTheDocument();
+  });
+});

@@ -2,7 +2,8 @@
  * Tests for ExportView (src/ui/views/ExportView.tsx).
  *
  * Covers: profile select, Playwright export, Pro gating for
- * puppeteer/selenium/curl, Copy uses navigator.clipboard, Download, empty state.
+ * puppeteer/selenium/curl, Copy uses navigator.clipboard, Download, empty state,
+ * and redaction warnings (PRD §9.3 / task 8).
  */
 
 import React from 'react';
@@ -13,6 +14,7 @@ import { ExportView } from '@/ui/views/ExportView';
 import { useStore } from '@/state/store';
 import { makeProfile, makeEntitlement, mockSendMessage, resetStore } from './helpers';
 import * as clipboard from '@/lib/clipboard';
+import * as redaction from '@/services/export/redaction';
 
 // Mock the clipboard module so we can spy on copyToClipboard and downloadText
 // without needing navigator.clipboard or URL.createObjectURL to be real.
@@ -413,5 +415,92 @@ describe('ExportView: selecting a different profile uses that profileId', () => 
       expect((call![0] as { profileId: string }).profileId).toBe(p2.id);
       expect((call![0] as { profileId: string }).profileId).not.toBe(p1.id);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Redaction warnings (task 8 / PRD §9.3)
+// Mock scanForSecrets to return warnings; the view must render the per-field
+// warning list. When no warnings, the list must not appear.
+// ---------------------------------------------------------------------------
+
+describe('ExportView: redaction warnings from scanForSecrets (task 8)', () => {
+  // MRW1: when scanForSecrets returns a warning, the warning list appears.
+  it('renders the redaction warning list (aria-label "Redaction warnings") when warnings exist', async () => {
+    const p = makeProfile({ name: 'WarningProfile' });
+    mockSendMessage({
+      'profiles/list': () => [p],
+      'entitlement/get': () => makeEntitlement(),
+    });
+    // Mock scanForSecrets to return a warning.
+    vi.spyOn(redaction, 'scanForSecrets').mockReturnValue([
+      { field: 'cookie:session', reason: 'JWT-like' },
+    ]);
+    render(<ExportView />);
+    await waitFor(() => screen.getByRole('combobox'));
+    // The list is labelled "Redaction warnings".
+    await waitFor(() =>
+      expect(screen.getByRole('list', { name: /Redaction warnings/i })).toBeInTheDocument(),
+    );
+    // The warning text appears.
+    expect(screen.getByText(/cookie:session/)).toBeInTheDocument();
+    expect(screen.getByText(/JWT-like/)).toBeInTheDocument();
+  });
+
+  // MRW2: when scanForSecrets returns [], the warning list must NOT appear.
+  it('does NOT render the warning list when scanForSecrets returns empty array', async () => {
+    const p = makeProfile({ name: 'CleanProfile' });
+    mockSendMessage({
+      'profiles/list': () => [p],
+      'entitlement/get': () => makeEntitlement(),
+    });
+    vi.spyOn(redaction, 'scanForSecrets').mockReturnValue([]);
+    render(<ExportView />);
+    await waitFor(() => screen.getByRole('combobox'));
+    // No warning list.
+    expect(screen.queryByRole('list', { name: /Redaction warnings/i })).not.toBeInTheDocument();
+  });
+
+  // MRW3: changing profile selection re-computes warnings for the new profile.
+  it('shows a warning for the newly selected profile if it has secrets', async () => {
+    const p1 = makeProfile({ name: 'Clean' });
+    const p2 = makeProfile({ name: 'HasSecrets' });
+    mockSendMessage({
+      'profiles/list': () => [p1, p2],
+      'entitlement/get': () => makeEntitlement(),
+    });
+    vi.spyOn(redaction, 'scanForSecrets').mockImplementation((profile) => {
+      if (profile.name === 'HasSecrets') {
+        return [{ field: 'cookie:auth', reason: 'looks like a JWT' }];
+      }
+      return [];
+    });
+    const user = userEvent.setup();
+    render(<ExportView />);
+    await waitFor(() => screen.getByRole('combobox'));
+    // Default: p1 (Clean) — no warning.
+    expect(screen.queryByRole('list', { name: /Redaction warnings/i })).not.toBeInTheDocument();
+    // Select p2 (HasSecrets).
+    await user.selectOptions(screen.getByRole('combobox'), p2.id);
+    await waitFor(() =>
+      expect(screen.getByRole('list', { name: /Redaction warnings/i })).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/cookie:auth/)).toBeInTheDocument();
+  });
+
+  // MRW4: scanForSecrets throwing (NotImplementedError) is caught and treated as no warnings.
+  it('does not crash and shows no warnings when scanForSecrets throws', async () => {
+    const p = makeProfile({ name: 'ThrowProfile' });
+    mockSendMessage({
+      'profiles/list': () => [p],
+      'entitlement/get': () => makeEntitlement(),
+    });
+    vi.spyOn(redaction, 'scanForSecrets').mockImplementation(() => {
+      throw new Error('NotImplementedError');
+    });
+    render(<ExportView />);
+    await waitFor(() => screen.getByRole('combobox'));
+    // No crash — the view catches errors from scanForSecrets.
+    expect(screen.queryByRole('list', { name: /Redaction warnings/i })).not.toBeInTheDocument();
   });
 });

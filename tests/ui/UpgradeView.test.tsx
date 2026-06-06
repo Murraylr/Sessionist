@@ -1,9 +1,9 @@
 /**
  * Tests for UpgradeView (src/ui/views/UpgradeView.tsx).
  *
- * Covers: Pro feature list, paywall_view telemetry on mount (does not crash),
- * Upgrade button sends entitlement/startCheckout and opens checkout URL via
- * chrome.tabs.create.
+ * Covers: Pro feature list (qualified copy per §19), paywall_view telemetry on
+ * mount (does not crash), Upgrade button sends entitlement/startCheckout and
+ * opens checkout URL via chrome.tabs.create.
  *
  * Mutation-hardened against:
  *   M1: paywall_view not tracked on mount (crashes or missing)
@@ -13,6 +13,8 @@
  *   M5: feature list items missing or wrong
  *   M6: loading state not shown during checkout call
  *   M7: Upgrade button not disabled during loading
+ *   M8 (§19): feature copy reverts to unqualified "Unlimited session profiles"
+ *   M9 (§19): qualified copy removed ("subject to local storage" dropped)
  */
 
 import React from 'react';
@@ -39,10 +41,22 @@ describe('UpgradeView: renders Pro features', () => {
     expect(screen.getByText(/Sessionist Pro/i)).toBeInTheDocument();
   });
 
-  it('lists Unlimited session profiles as a feature', () => {
+  // M8/M9 (§19): feature copy must be the QUALIFIED form.
+  // The copy is "Unlimited profiles (subject to local storage)".
+  // The old unqualified "Unlimited session profiles" is banned.
+  it('lists qualified "Unlimited profiles (subject to local storage)" — not bare unlimited', () => {
     mockSendMessage({});
     render(<UpgradeView />);
-    expect(screen.getByText(/Unlimited session profiles/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Unlimited profiles \(subject to local storage\)/i),
+    ).toBeInTheDocument();
+  });
+
+  it('does NOT contain unqualified "Unlimited session profiles" (M8 — MW3 mutation target)', () => {
+    mockSendMessage({});
+    render(<UpgradeView />);
+    // The OLD unqualified text must be absent.
+    expect(screen.queryByText(/^Unlimited session profiles$/i)).not.toBeInTheDocument();
   });
 
   it('lists Puppeteer / Selenium / cURL exports', () => {

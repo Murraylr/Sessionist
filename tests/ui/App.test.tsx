@@ -331,6 +331,9 @@ describe('App: CurrentView renders correct component per view', () => {
 // ---------------------------------------------------------------------------
 
 describe('App: ErrorBoundary catches a thrown child', () => {
+  // §14.3: ErrorBoundary renders error.name (e.g. "Error"), never error.message
+  // (which could embed a cookie value). The fallback shows "Something went wrong."
+  // plus the error name in parentheses.
   it('renders fallback when a child throws', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -346,7 +349,9 @@ describe('App: ErrorBoundary catches a thrown child', () => {
     );
 
     expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
-    expect(screen.getByText(/kaboom/i)).toBeInTheDocument();
+    // §14.3: renders error.name ("Error"), NOT error.message ("kaboom").
+    expect(screen.getByText(/Error/i)).toBeInTheDocument();
+    expect(screen.queryByText(/kaboom/i)).not.toBeInTheDocument();
     consoleSpy.mockRestore();
   });
 
@@ -399,19 +404,25 @@ describe('App: ErrorBoundary catches a thrown child', () => {
     consoleSpy.mockRestore();
   });
 
-  // Mutation killer: exact error message text must be shown.
-  it('shows the exact thrown error message', async () => {
+  // §14.3 mutation killer: error.message must NOT appear in the DOM — only error.name.
+  // A mutation that changes `error.name` to `error.message` would paint a cookie/token
+  // value to the screen. This test uses a cookie-like value to make the leak obvious.
+  it('does NOT show error.message — only error.name — in the fallback (§14.3)', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { ErrorBoundary } = await import('@/ui/components/ErrorBoundary');
     function Bomb() {
-      throw new Error('very specific error text');
+      throw new Error('cookie=eyJsecret123');
     }
     render(
       <ErrorBoundary>
         <Bomb />
       </ErrorBoundary>,
     );
-    expect(screen.getByText('very specific error text')).toBeInTheDocument();
+    // The secret must not be in the DOM.
+    expect(screen.queryByText(/eyJsecret123/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/cookie=eyJ/i)).not.toBeInTheDocument();
+    // The error name ("Error") must be present.
+    expect(screen.getByText(/\bError\b/)).toBeInTheDocument();
     consoleSpy.mockRestore();
   });
 

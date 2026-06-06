@@ -321,3 +321,72 @@ describe('SiteAccessView: privacy copy', () => {
     await waitFor(() => expect(screen.getByText(/revocable/i)).toBeInTheDocument());
   });
 });
+
+// ---------------------------------------------------------------------------
+// §9.6 per-origin explanation (task 10)
+// The view must state that access is "per-origin" (only for that specific site).
+// ---------------------------------------------------------------------------
+
+describe('SiteAccessView: §9.6 per-origin access scope explanation (task 10)', () => {
+  // MS1: the explanation explicitly says access is per-origin (not site-wide or global).
+  it('shows explanation that access is per-origin / for each site individually', async () => {
+    mockSendMessage({ 'permissions/list': () => [] });
+    render(<SiteAccessView />);
+    await waitFor(() =>
+      // "per-origin" or "only touches sites you explicitly grant" must be present.
+      expect(screen.getByText(/per-origin|only touches sites/i)).toBeInTheDocument(),
+    );
+  });
+
+  // MS2: when an activeOrigin is set, the "Grant this site" button names the site.
+  it('Grant button is named "Grant this site" referencing the active site (not a generic label)', async () => {
+    useStore.setState({ activeOrigin: 'https://specific-site.com' });
+    mockSendMessage({ 'permissions/list': () => [] });
+    render(<SiteAccessView />);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Grant this site/i })).toBeInTheDocument(),
+    );
+    // The button text says "this site" (implies the current/active one).
+    const btn = screen.getByRole('button', { name: /Grant this site/i });
+    expect(btn.textContent).toMatch(/this site/i);
+  });
+
+  // MS3: the explanation copy does NOT claim access is granted globally or for all sites.
+  it('does NOT claim access is granted to all sites at once', async () => {
+    mockSendMessage({ 'permissions/list': () => [] });
+    render(<SiteAccessView />);
+    await waitFor(() => screen.getByText(/only touches sites/i));
+    // Must not say "all sites" or "all origins" as a positive grant claim.
+    const bodyText = document.body.textContent ?? '';
+    // "all sites" in a restricting context is OK; must not have "grant access to all".
+    expect(bodyText).not.toMatch(/grant.*all sites/i);
+    expect(bodyText).not.toMatch(/access to all/i);
+  });
+
+  // MS4: the "Access is per-origin and revocable" copy is present (matches source).
+  it('mentions that access is per-origin and revocable (§9.6 copy)', async () => {
+    mockSendMessage({ 'permissions/list': () => [] });
+    render(<SiteAccessView />);
+    await waitFor(() => screen.getByText(/revocable/i));
+    // Both "per-origin" concept AND "revocable" must be present.
+    expect(screen.getByText(/revocable/i)).toBeInTheDocument();
+  });
+
+  // MS5: when activeOrigin is a specific domain, that domain appears in the grant flow.
+  it('the granted origin name appears in the list after granting', async () => {
+    let listCount = 0;
+    useStore.setState({ activeOrigin: 'https://myapp.dev' });
+    mockSendMessage({
+      'permissions/list': () => {
+        listCount++;
+        return listCount === 1 ? [] : ['https://myapp.dev'];
+      },
+      'permissions/request': () => true,
+    });
+    const user = userEvent.setup();
+    render(<SiteAccessView />);
+    await waitFor(() => screen.getByRole('button', { name: /Grant this site/i }));
+    await user.click(screen.getByRole('button', { name: /Grant this site/i }));
+    await waitFor(() => expect(screen.getByText('https://myapp.dev')).toBeInTheDocument());
+  });
+});

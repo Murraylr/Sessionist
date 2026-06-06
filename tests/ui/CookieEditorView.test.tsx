@@ -607,3 +607,302 @@ describe('CookieEditorView: delete-all uses inline confirm', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Lock / Unlock toggle (task 3)
+// Each cookie row has a Lock/Unlock toggle button with aria-label.
+// ---------------------------------------------------------------------------
+
+describe('CookieEditorView: lock/unlock toggle', () => {
+  // ML1: every row has a lock toggle button present.
+  it('each cookie row has a Lock/Unlock toggle button with aria-label', async () => {
+    const c = makeCookie({ name: 'sess', locked: false });
+    mockSendMessage({ 'cookies/list': () => [c] });
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('sess')).toBeInTheDocument());
+    // aria-label matches "Lock cookie <name>" for an unlocked cookie.
+    expect(screen.getByRole('button', { name: /Lock cookie sess/i })).toBeInTheDocument();
+  });
+
+  // ML2: clicking an unlocked cookie's toggle sends cookies/lock.
+  it('clicking Lock on an unlocked cookie sends cookies/lock with name/domain/path', async () => {
+    const c = makeCookie({ name: 'unlocked', domain: 'example.com', path: '/', locked: false });
+    const spy = mockSendMessage({
+      'cookies/list': () => [c],
+      'cookies/lock': () => undefined,
+    });
+    const user = userEvent.setup();
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('unlocked')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /Lock cookie unlocked/i }));
+    await waitFor(() => {
+      const call = spy.mock.calls.find(
+        (call) => (call[0] as { type: string }).type === 'cookies/lock',
+      );
+      expect(call).toBeTruthy();
+      const msg = call![0] as {
+        type: string;
+        cookie: { name: string; domain: string; path: string };
+      };
+      expect(msg.cookie.name).toBe('unlocked');
+      expect(msg.cookie.domain).toBe('example.com');
+      expect(msg.cookie.path).toBe('/');
+    });
+  });
+
+  // ML3: a locked cookie shows "Unlock" label and sends cookies/unlock.
+  it('clicking Unlock on a locked cookie sends cookies/unlock', async () => {
+    const c = makeCookie({ name: 'locked-cookie', domain: 'example.com', path: '/', locked: true });
+    const spy = mockSendMessage({
+      'cookies/list': () => [c],
+      'cookies/unlock': () => undefined,
+    });
+    const user = userEvent.setup();
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('locked-cookie')).toBeInTheDocument());
+    // Locked cookie shows "Unlock" toggle.
+    const unlockBtn = screen.getByRole('button', { name: /Unlock cookie locked-cookie/i });
+    expect(unlockBtn).toBeInTheDocument();
+    await user.click(unlockBtn);
+    await waitFor(() => {
+      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'cookies/unlock');
+      expect(call).toBeTruthy();
+    });
+  });
+
+  // ML4: lock toggle refetches after the call completes.
+  it('refetches cookies/list after locking a cookie', async () => {
+    const c = makeCookie({ name: 'refetch-test', locked: false });
+    const spy = mockSendMessage({
+      'cookies/list': () => [c],
+      'cookies/lock': () => undefined,
+    });
+    const user = userEvent.setup();
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('refetch-test')).toBeInTheDocument());
+    const before = spy.mock.calls.filter(
+      (c) => (c[0] as { type: string }).type === 'cookies/list',
+    ).length;
+    await user.click(screen.getByRole('button', { name: /Lock cookie refetch-test/i }));
+    await waitFor(() => {
+      const after = spy.mock.calls.filter(
+        (c) => (c[0] as { type: string }).type === 'cookies/list',
+      ).length;
+      expect(after).toBeGreaterThan(before);
+    });
+  });
+
+  // ML5: lock toggle does NOT send cookies/unlock for an unlocked cookie.
+  it('locking an unlocked cookie does NOT send cookies/unlock', async () => {
+    const c = makeCookie({ name: 'only-lock', locked: false });
+    const spy = mockSendMessage({
+      'cookies/list': () => [c],
+      'cookies/lock': () => undefined,
+    });
+    const user = userEvent.setup();
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('only-lock')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /Lock cookie only-lock/i }));
+    await waitFor(() =>
+      spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'cookies/lock'),
+    );
+    expect(spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'cookies/unlock')).toBe(
+      false,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CookieForm field forwarding (task 4)
+// Secure, HttpOnly, SameSite, Expiry — each must be forwarded to cookies/set.
+// ---------------------------------------------------------------------------
+
+describe('CookieEditorView: CookieForm field forwarding', () => {
+  // MF1: toggling Secure checkbox forwards secure:true in cookies/set.
+  it('toggling Secure off then on sends secure:false then secure:true in cookies/set', async () => {
+    // Start with a cookie that has secure:true (default from factory).
+    const c = makeCookie({ name: 'secure-test', secure: true });
+    const spy = mockSendMessage({
+      'cookies/list': () => [c],
+      'cookies/set': () => undefined,
+    });
+    const user = userEvent.setup();
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('secure-test')).toBeInTheDocument());
+    // Open edit form.
+    await user.click(screen.getByRole('button', { name: /Edit cookie secure-test/i }));
+    // Uncheck Secure (currently true → false).
+    const secureCheck = screen.getByRole('checkbox', { name: /Secure/i });
+    expect(secureCheck).toBeChecked();
+    await user.click(secureCheck);
+    // Save.
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'cookies/set');
+      expect(call).toBeTruthy();
+      expect((call![0] as { cookie: { secure: boolean } }).cookie.secure).toBe(false);
+    });
+  });
+
+  // MF2: toggling HttpOnly checkbox forwards httpOnly:true in cookies/set.
+  it('checking HttpOnly forwards httpOnly:true in cookies/set', async () => {
+    const c = makeCookie({ name: 'httponly-test', httpOnly: false });
+    const spy = mockSendMessage({
+      'cookies/list': () => [c],
+      'cookies/set': () => undefined,
+    });
+    const user = userEvent.setup();
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('httponly-test')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /Edit cookie httponly-test/i }));
+    const httpOnlyCheck = screen.getByRole('checkbox', { name: /HttpOnly/i });
+    expect(httpOnlyCheck).not.toBeChecked();
+    await user.click(httpOnlyCheck);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'cookies/set');
+      expect((call![0] as { cookie: { httpOnly: boolean } }).cookie.httpOnly).toBe(true);
+    });
+  });
+
+  // MF3: selecting a SameSite option forwards it in cookies/set.
+  it('selecting SameSite=no_restriction forwards sameSite in cookies/set', async () => {
+    const c = makeCookie({ name: 'samesite-test', sameSite: 'lax' });
+    const spy = mockSendMessage({
+      'cookies/list': () => [c],
+      'cookies/set': () => undefined,
+    });
+    const user = userEvent.setup();
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('samesite-test')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /Edit cookie samesite-test/i }));
+    const samesiteSelect = screen.getByRole('combobox');
+    await user.selectOptions(samesiteSelect, 'no_restriction');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'cookies/set');
+      expect((call![0] as { cookie: { sameSite: string } }).cookie.sameSite).toBe('no_restriction');
+    });
+  });
+
+  // MF4: entering an expiry value forwards expirationDate as a number.
+  it('entering an Expiry value forwards expirationDate as a number', async () => {
+    const c = makeCookie({ name: 'expiry-test', expirationDate: undefined });
+    const spy = mockSendMessage({
+      'cookies/list': () => [c],
+      'cookies/set': () => undefined,
+    });
+    const user = userEvent.setup();
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('expiry-test')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /Edit cookie expiry-test/i }));
+    // Find the expiry input via its parent label's text.
+    const expiryLabel = screen.getByText(/Expiry \(Unix seconds/i).closest('label');
+    expect(expiryLabel).toBeTruthy();
+    const expiryInputEl = expiryLabel!.querySelector('input') as HTMLInputElement;
+    await user.clear(expiryInputEl);
+    await user.type(expiryInputEl, '1735689600');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'cookies/set');
+      expect((call![0] as { cookie: { expirationDate: number } }).cookie.expirationDate).toBe(
+        1735689600,
+      );
+    });
+  });
+
+  // MF5: clearing the Expiry field forwards expirationDate:undefined (session cookie).
+  it('clearing the Expiry field forwards expirationDate as undefined', async () => {
+    const c = makeCookie({ name: 'session-test', expirationDate: 4102444800 });
+    const spy = mockSendMessage({
+      'cookies/list': () => [c],
+      'cookies/set': () => undefined,
+    });
+    const user = userEvent.setup();
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('session-test')).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: /Edit cookie session-test/i }));
+    const expiryLabel = screen.getByText(/Expiry \(Unix seconds/i).closest('label');
+    expect(expiryLabel).toBeTruthy();
+    const expiryInputEl = expiryLabel!.querySelector('input') as HTMLInputElement;
+    await user.clear(expiryInputEl);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      const call = spy.mock.calls.find((c) => (c[0] as { type: string }).type === 'cookies/set');
+      expect(
+        (call![0] as { cookie: { expirationDate?: number } }).cookie.expirationDate,
+      ).toBeUndefined();
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Free-tier: all actions present and enabled (task 5)
+// CookieEditorView is free forever — no feature should be gated or hidden.
+// ---------------------------------------------------------------------------
+
+describe('CookieEditorView: free-tier — all actions present and enabled', () => {
+  // Simulate a free-tier entitlement by not providing any entitlement; the
+  // store defaults to null (free). The view must never route to "upgrade".
+  beforeEach(() => {
+    useStore.setState({ entitlement: null, view: 'cookies' });
+  });
+
+  it('Add button is present and enabled (free tier)', async () => {
+    mockSendMessage({ 'cookies/list': () => [] });
+    render(<CookieEditorView />);
+    await waitFor(() => screen.getByText(/No cookies/i));
+    expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add' })).not.toBeDisabled();
+  });
+
+  it('Import button is present and enabled (free tier)', async () => {
+    mockSendMessage({ 'cookies/list': () => [] });
+    render(<CookieEditorView />);
+    await waitFor(() => screen.getByText(/No cookies/i));
+    expect(screen.getByRole('button', { name: 'Import' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Import' })).not.toBeDisabled();
+  });
+
+  it('Export button is present and enabled (free tier)', async () => {
+    mockSendMessage({ 'cookies/list': () => [] });
+    render(<CookieEditorView />);
+    await waitFor(() => screen.getByText(/No cookies/i));
+    expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Export' })).not.toBeDisabled();
+  });
+
+  it('Delete button is present for a cookie (free tier)', async () => {
+    const c = makeCookie({ name: 'free-cookie', locked: false });
+    mockSendMessage({
+      'cookies/list': () => [c],
+      'cookies/delete': () => undefined,
+    });
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('free-cookie')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /Delete cookie free-cookie/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Delete cookie free-cookie/i })).not.toBeDisabled();
+  });
+
+  it('Delete All button is present (free tier)', async () => {
+    mockSendMessage({ 'cookies/list': () => [] });
+    render(<CookieEditorView />);
+    await waitFor(() => screen.getByText(/No cookies/i));
+    expect(screen.getByRole('button', { name: /Delete all for this site/i })).toBeInTheDocument();
+  });
+
+  it('Lock toggle is present for a cookie (free tier)', async () => {
+    const c = makeCookie({ name: 'lockable', locked: false });
+    mockSendMessage({ 'cookies/list': () => [c], 'cookies/lock': () => undefined });
+    render(<CookieEditorView />);
+    await waitFor(() => expect(screen.getByText('lockable')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /Lock cookie lockable/i })).toBeInTheDocument();
+  });
+
+  it('view does NOT route to "upgrade" on initial render (free tier, task 5)', async () => {
+    mockSendMessage({ 'cookies/list': () => [] });
+    render(<CookieEditorView />);
+    await waitFor(() => screen.getByText(/No cookies/i));
+    expect(useStore.getState().view).not.toBe('upgrade');
+  });
+});

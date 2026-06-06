@@ -599,6 +599,405 @@ describe('Worker fetch handler — POST /checkout', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Worker fetch handler: POST /checkout — STRENGTHENED contract tests
+//
+// Each test stubs globalThis.fetch, captures the outgoing Stripe request, and
+// asserts a precise contract property. Each test kills one specific mutation.
+// ---------------------------------------------------------------------------
+
+/**
+ * Helper: run /checkout with a stubbed fetch that captures the outgoing Stripe
+ * call. Returns { workerRes, capturedUrl, capturedInit } for assertion.
+ */
+async function runCheckoutWithCapture(
+  requestBody: Record<string, unknown>,
+  envOverrides: Partial<Record<string, string>> = {},
+): Promise<{
+  workerRes: Response;
+  capturedUrl: string | null;
+  capturedInit: RequestInit | null;
+  capturedBodyParams: URLSearchParams | null;
+}> {
+  const originalFetch = globalThis.fetch;
+  let capturedUrl: string | null = null;
+  let capturedInit: RequestInit | null = null;
+
+  const fakeStripeUrl = 'https://checkout.stripe.com/pay/cs_test_captured';
+  globalThis.fetch = async (url: RequestInfo | URL, init?: RequestInit) => {
+    capturedUrl =
+      typeof url === 'string' ? url : url instanceof URL ? url.href : (url as Request).url;
+    capturedInit = init ?? null;
+    return new Response(JSON.stringify({ id: 'cs_captured', url: fakeStripeUrl }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  try {
+    const req = new Request('https://worker.example.com/checkout', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(requestBody),
+    });
+    const workerRes = await workerDefault.fetch(req, makeEnv(envOverrides) as never);
+
+    let capturedBodyParams: URLSearchParams | null = null;
+    if (capturedInit?.body) {
+      try {
+        capturedBodyParams = new URLSearchParams(capturedInit.body as string);
+      } catch {
+        // not URL-encoded
+      }
+    }
+
+    return { workerRes, capturedUrl, capturedInit, capturedBodyParams };
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+describe('Worker fetch handler — POST /checkout (strengthened contract)', () => {
+  // -------------------------------------------------------------------------
+  // 1. Response shape: {checkoutUrl} maps to Stripe session.url
+  // Kills mutation: return hardcoded URL, return session.id, or wrong field name
+  // -------------------------------------------------------------------------
+  it('checkoutUrl is the exact url from the Stripe session response', async () => {
+    const originalFetch = globalThis.fetch;
+    const distinctUrl = 'https://checkout.stripe.com/pay/cs_test_EXACT_MATCH_12345';
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ id: 'cs_test_x', url: distinctUrl }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    try {
+      const req = new Request('https://worker.example.com/checkout', {
+        method: 'POST',
+        body: '{}',
+      });
+      const res = await workerDefault.fetch(req, makeEnv() as never);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as Record<string, unknown>;
+      // Must equal the Stripe session url exactly — not the session id, not a static value
+      expect(body.checkoutUrl).toBe(distinctUrl);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('response has checkoutUrl and not a different field name (sessionUrl, url, redirectUrl)', async () => {
+    // Kills mutation: rename response field to 'sessionUrl', 'url', or 'redirectUrl'
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ url: 'https://checkout.stripe.com/pay/cs_x' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    try {
+      const req = new Request('https://worker.example.com/checkout', {
+        method: 'POST',
+        body: '{}',
+      });
+      const res = await workerDefault.fetch(req, makeEnv() as never);
+      const body = (await res.json()) as Record<string, unknown>;
+      // The contract field is exactly "checkoutUrl"
+      expect(body).toHaveProperty('checkoutUrl');
+      // Must NOT use alternative field names
+      expect(body).not.toHaveProperty('sessionUrl');
+      expect(body).not.toHaveProperty('url');
+      expect(body).not.toHaveProperty('redirectUrl');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 2. PRO_PRICE_ID must be used as the line item price
+  // Kills mutation: hardcode price, use wrong env var, use empty string
+  // -------------------------------------------------------------------------
+  it('sends PRO_PRICE_ID from env as the line item price (not hardcoded)', async () => {
+    // Use a deliberately unique price ID to catch hardcoding
+    const uniquePriceId = 'price_UNIQUE_MUTATION_CANARY_abc123';
+    const { capturedBodyParams } = await runCheckoutWithCapture(
+      {},
+      { PRO_PRICE_ID: uniquePriceId },
+    );
+    expect(capturedBodyParams).not.toBeNull();
+    // The Stripe param for line item price (URLSearchParams key)
+    const priceParam =
+      capturedBodyParams!.get('line_items[0][price]') ??
+      capturedBodyParams!.get('line_items[][price]');
+    expect(priceParam).toBe(uniquePriceId);
+  });
+
+  it('PRO_PRICE_ID changes are reflected in the Stripe call (not cached or hardcoded)', async () => {
+    // Run with two different price IDs and assert each is used
+    const price1 = 'price_TEST_AAA';
+    const price2 = 'price_TEST_BBB';
+
+    const { capturedBodyParams: params1 } = await runCheckoutWithCapture(
+      {},
+      { PRO_PRICE_ID: price1 },
+    );
+    const { capturedBodyParams: params2 } = await runCheckoutWithCapture(
+      {},
+      { PRO_PRICE_ID: price2 },
+    );
+
+    expect(params1).not.toBeNull();
+    expect(params2).not.toBeNull();
+    const priceKey = 'line_items[0][price]';
+    expect(params1!.get(priceKey)).toBe(price1);
+    expect(params2!.get(priceKey)).toBe(price2);
+    // Confirm they are different — killing any hardcoding
+    expect(params1!.get(priceKey)).not.toBe(params2!.get(priceKey));
+  });
+
+  // -------------------------------------------------------------------------
+  // 3. SUCCESS_URL must be in the Stripe request
+  // Kills mutation: drop success_url, swap with cancel_url
+  // -------------------------------------------------------------------------
+  it('includes SUCCESS_URL in the Stripe request body', async () => {
+    const uniqueSuccessUrl = 'https://example.com/success?sentinel=SUCCESS_CANARY_XYZ';
+    const { capturedBodyParams } = await runCheckoutWithCapture(
+      {},
+      { SUCCESS_URL: uniqueSuccessUrl },
+    );
+    expect(capturedBodyParams).not.toBeNull();
+    const successParam = capturedBodyParams!.get('success_url');
+    expect(successParam).toBe(uniqueSuccessUrl);
+  });
+
+  it('SUCCESS_URL and CANCEL_URL are not swapped — each goes to the correct Stripe param', async () => {
+    // Kills mutation: swap success_url and cancel_url values
+    const sentinelSuccess = 'https://example.com/go-SUCCESS';
+    const sentinelCancel = 'https://example.com/go-CANCEL';
+    const { capturedBodyParams } = await runCheckoutWithCapture(
+      {},
+      { SUCCESS_URL: sentinelSuccess, CANCEL_URL: sentinelCancel },
+    );
+    expect(capturedBodyParams).not.toBeNull();
+    expect(capturedBodyParams!.get('success_url')).toBe(sentinelSuccess);
+    expect(capturedBodyParams!.get('cancel_url')).toBe(sentinelCancel);
+    // Explicit not-swapped assertion
+    expect(capturedBodyParams!.get('success_url')).not.toBe(sentinelCancel);
+    expect(capturedBodyParams!.get('cancel_url')).not.toBe(sentinelSuccess);
+  });
+
+  // -------------------------------------------------------------------------
+  // 4. CANCEL_URL must be in the Stripe request
+  // Kills mutation: drop cancel_url
+  // -------------------------------------------------------------------------
+  it('includes CANCEL_URL in the Stripe request body', async () => {
+    const uniqueCancelUrl = 'https://example.com/cancel?sentinel=CANCEL_CANARY_XYZ';
+    const { capturedBodyParams } = await runCheckoutWithCapture(
+      {},
+      { CANCEL_URL: uniqueCancelUrl },
+    );
+    expect(capturedBodyParams).not.toBeNull();
+    const cancelParam = capturedBodyParams!.get('cancel_url');
+    expect(cancelParam).toBe(uniqueCancelUrl);
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. client_reference_id: forward buyerSubject from request body to Stripe
+  // Kills mutation: omit client_reference_id, use wrong field, use static value
+  // -------------------------------------------------------------------------
+  it('forwards buyerSubject from request body as client_reference_id to Stripe', async () => {
+    const uniqueSubject = 'user|sub_MUTATION_CANARY_987654';
+    const { capturedBodyParams } = await runCheckoutWithCapture({ buyerSubject: uniqueSubject });
+    expect(capturedBodyParams).not.toBeNull();
+    expect(capturedBodyParams!.get('client_reference_id')).toBe(uniqueSubject);
+  });
+
+  it('different buyerSubjects produce different client_reference_ids (not hardcoded)', async () => {
+    // Kills mutation: hardcode client_reference_id to a static value
+    const subject1 = 'user|sub_ALICE';
+    const subject2 = 'user|sub_BOB';
+    const { capturedBodyParams: params1 } = await runCheckoutWithCapture({
+      buyerSubject: subject1,
+    });
+    const { capturedBodyParams: params2 } = await runCheckoutWithCapture({
+      buyerSubject: subject2,
+    });
+    expect(params1).not.toBeNull();
+    expect(params2).not.toBeNull();
+    expect(params1!.get('client_reference_id')).toBe(subject1);
+    expect(params2!.get('client_reference_id')).toBe(subject2);
+    expect(params1!.get('client_reference_id')).not.toBe(params2!.get('client_reference_id'));
+  });
+
+  it('client_reference_id is absent when buyerSubject is not provided', async () => {
+    // Kills mutation: always send a static/empty client_reference_id
+    const { capturedBodyParams } = await runCheckoutWithCapture({});
+    expect(capturedBodyParams).not.toBeNull();
+    // When no buyerSubject is provided, client_reference_id should not be sent
+    // (or should be null/absent — assert it is not the canary value)
+    const cid = capturedBodyParams!.get('client_reference_id');
+    // Must be absent or explicitly null — never a static non-empty value
+    expect(cid == null || cid === '').toBe(true);
+  });
+
+  // -------------------------------------------------------------------------
+  // 6. Authentication: STRIPE_SECRET_KEY in Authorization Bearer header
+  // Kills mutation: omit auth, wrong header name, wrong format, wrong key
+  // -------------------------------------------------------------------------
+  it('sends STRIPE_SECRET_KEY as Authorization Bearer header to Stripe', async () => {
+    const uniqueKey = 'sk_test_MUTATION_CANARY_auth_12345';
+    const { capturedInit } = await runCheckoutWithCapture({}, { STRIPE_SECRET_KEY: uniqueKey });
+    expect(capturedInit).not.toBeNull();
+    const authHeader = (capturedInit!.headers as Record<string, string>)['Authorization'];
+    expect(authHeader).toBe(`Bearer ${uniqueKey}`);
+  });
+
+  it('different STRIPE_SECRET_KEY values produce different Authorization headers (not hardcoded)', async () => {
+    // Kills mutation: hardcode auth header
+    const key1 = 'sk_test_KEY_ONE';
+    const key2 = 'sk_test_KEY_TWO';
+    const { capturedInit: init1 } = await runCheckoutWithCapture({}, { STRIPE_SECRET_KEY: key1 });
+    const { capturedInit: init2 } = await runCheckoutWithCapture({}, { STRIPE_SECRET_KEY: key2 });
+    expect(init1).not.toBeNull();
+    expect(init2).not.toBeNull();
+    const auth1 = (init1!.headers as Record<string, string>)['Authorization'];
+    const auth2 = (init2!.headers as Record<string, string>)['Authorization'];
+    expect(auth1).toBe(`Bearer ${key1}`);
+    expect(auth2).toBe(`Bearer ${key2}`);
+    expect(auth1).not.toBe(auth2);
+  });
+
+  it('Stripe request uses POST method (not GET or PUT)', async () => {
+    const { capturedInit } = await runCheckoutWithCapture({});
+    expect(capturedInit).not.toBeNull();
+    expect(capturedInit!.method?.toUpperCase()).toBe('POST');
+  });
+
+  it('Stripe request targets the correct API endpoint URL', async () => {
+    const { capturedUrl } = await runCheckoutWithCapture({});
+    expect(capturedUrl).toBe('https://api.stripe.com/v1/checkout/sessions');
+  });
+
+  // -------------------------------------------------------------------------
+  // 7. Stripe failure → non-200 response (error contract)
+  // Kills mutation: swallow Stripe errors and return 200
+  // -------------------------------------------------------------------------
+  it('returns non-200 when Stripe fetch rejects (network failure)', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+      throw new Error('Network unreachable');
+    };
+
+    try {
+      const req = new Request('https://worker.example.com/checkout', {
+        method: 'POST',
+        body: '{}',
+      });
+      const res = await workerDefault.fetch(req, makeEnv() as never);
+      // Must not return 200 on Stripe network failure
+      expect(res.status).not.toBe(200);
+      expect(res.status).toBeGreaterThanOrEqual(400);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('returns non-200 when Stripe responds with 4xx (e.g., invalid key)', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: { message: 'No such price' } }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    try {
+      const req = new Request('https://worker.example.com/checkout', {
+        method: 'POST',
+        body: '{}',
+      });
+      const res = await workerDefault.fetch(req, makeEnv() as never);
+      // Must not return 200 when Stripe returned an error
+      expect(res.status).not.toBe(200);
+      expect(res.status).toBeGreaterThanOrEqual(400);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('returns non-200 when Stripe responds with 5xx', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: { message: 'internal server error' } }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    try {
+      const req = new Request('https://worker.example.com/checkout', {
+        method: 'POST',
+        body: '{}',
+      });
+      const res = await workerDefault.fetch(req, makeEnv() as never);
+      // Must propagate Stripe server errors — never return 200
+      expect(res.status).not.toBe(200);
+      expect(res.status).toBeGreaterThanOrEqual(400);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('error response body is JSON (not plain text)', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+      throw new Error('connection refused');
+    };
+
+    try {
+      const req = new Request('https://worker.example.com/checkout', {
+        method: 'POST',
+        body: '{}',
+      });
+      const res = await workerDefault.fetch(req, makeEnv() as never);
+      // Error responses must be JSON — callers can read the error field
+      const ct = res.headers.get('content-type') ?? '';
+      expect(ct).toContain('application/json');
+      // Must be parseable as JSON
+      const body = await res.json();
+      expect(typeof body).toBe('object');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 8. Stripe call is actually made (worker must not shortcut)
+  // Kills mutation: return a hardcoded response without calling Stripe at all
+  // -------------------------------------------------------------------------
+  it('actually calls globalThis.fetch (does not shortcut to a static response)', async () => {
+    const originalFetch = globalThis.fetch;
+    let fetchCalled = false;
+
+    globalThis.fetch = async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify({ url: 'https://checkout.stripe.com/pay/cs_test_x' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    try {
+      const req = new Request('https://worker.example.com/checkout', {
+        method: 'POST',
+        body: '{}',
+      });
+      await workerDefault.fetch(req, makeEnv() as never);
+      expect(fetchCalled).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Worker fetch handler: POST /webhook — STRENGTHENED with real HMAC
 // ---------------------------------------------------------------------------
 

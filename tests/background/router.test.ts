@@ -120,6 +120,44 @@ describe('router: cookies/deleteAll', () => {
   });
 });
 
+describe('router: cookies/lock', () => {
+  it('calls cookieService.lockCookie with the cookie arg and returns void', async () => {
+    const spy = vi.spyOn(cookieService, 'lockCookie').mockResolvedValue(undefined);
+    const cookie = { name: 'tok', domain: 'example.com', path: '/' };
+    const result = await handleRequest({ type: 'cookies/lock', cookie });
+    expect(spy).toHaveBeenCalledWith(cookie);
+    expect(result).toBeUndefined();
+  });
+
+  it('forwards name, domain, and path exactly as provided (no field dropped)', async () => {
+    const spy = vi.spyOn(cookieService, 'lockCookie').mockResolvedValue(undefined);
+    const cookie = { name: 'x', domain: 'special.io', path: '/secure' };
+    await handleRequest({ type: 'cookies/lock', cookie });
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'x', domain: 'special.io', path: '/secure' }),
+    );
+  });
+});
+
+describe('router: cookies/unlock', () => {
+  it('calls cookieService.unlockCookie with the cookie arg and returns void', async () => {
+    const spy = vi.spyOn(cookieService, 'unlockCookie').mockResolvedValue(undefined);
+    const cookie = { name: 'tok', domain: 'example.com', path: '/' };
+    const result = await handleRequest({ type: 'cookies/unlock', cookie });
+    expect(spy).toHaveBeenCalledWith(cookie);
+    expect(result).toBeUndefined();
+  });
+
+  it('forwards name, domain, and path exactly as provided (no field dropped)', async () => {
+    const spy = vi.spyOn(cookieService, 'unlockCookie').mockResolvedValue(undefined);
+    const cookie = { name: 'y', domain: 'api.example.com', path: '/v2' };
+    await handleRequest({ type: 'cookies/unlock', cookie });
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'y', domain: 'api.example.com', path: '/v2' }),
+    );
+  });
+});
+
 describe('router: cookies/import', () => {
   it('calls cookieIO.importCookies with the json arg', async () => {
     const imported = [makeCookie()];
@@ -458,6 +496,8 @@ describe('router: exhaustiveness', () => {
     'cookies/set',
     'cookies/delete',
     'cookies/deleteAll',
+    'cookies/lock',
+    'cookies/unlock',
     'cookies/import',
     'cookies/export',
     'profiles/list',
@@ -482,8 +522,8 @@ describe('router: exhaustiveness', () => {
     'entitlement/startCheckout',
   ];
 
-  it('has a handler for all 26 BgRequest type literals', () => {
-    expect(ALL_TYPES).toHaveLength(26);
+  it('has a handler for all 28 BgRequest type literals (includes cookies/lock + cookies/unlock)', () => {
+    expect(ALL_TYPES).toHaveLength(28);
   });
 
   it('each type routes without throwing a "handler not found" error', async () => {
@@ -497,6 +537,8 @@ describe('router: exhaustiveness', () => {
       setCookie: vi.spyOn(cookieService, 'setCookie').mockResolvedValue(undefined),
       deleteCookie: vi.spyOn(cookieService, 'deleteCookie').mockResolvedValue(undefined),
       deleteAllForSite: vi.spyOn(cookieService, 'deleteAllForSite').mockResolvedValue(0),
+      lockCookie: vi.spyOn(cookieService, 'lockCookie').mockResolvedValue(undefined),
+      unlockCookie: vi.spyOn(cookieService, 'unlockCookie').mockResolvedValue(undefined),
       importCookies: vi.spyOn(cookieIO, 'importCookies').mockReturnValue([]),
       exportCookies: vi.spyOn(cookieIO, 'exportCookies').mockReturnValue('[]'),
       listProfiles: vi.spyOn(profileService, 'listProfiles').mockResolvedValue([]),
@@ -549,6 +591,8 @@ describe('router: exhaustiveness', () => {
       { type: 'cookies/set', cookie: makeCookie() },
       { type: 'cookies/delete', cookie: makeCookie() },
       { type: 'cookies/deleteAll', origin: 'https://a.com' },
+      { type: 'cookies/lock', cookie: { name: 'l', domain: 'a.com', path: '/' } },
+      { type: 'cookies/unlock', cookie: { name: 'l', domain: 'a.com', path: '/' } },
       { type: 'cookies/import', json: '[]' },
       { type: 'cookies/export', origin: 'https://a.com' },
       { type: 'profiles/list' },
@@ -588,6 +632,8 @@ describe('router: exhaustiveness', () => {
     expect(spies.setCookie).toHaveBeenCalled();
     expect(spies.deleteCookie).toHaveBeenCalled();
     expect(spies.deleteAllForSite).toHaveBeenCalled();
+    expect(spies.lockCookie).toHaveBeenCalled();
+    expect(spies.unlockCookie).toHaveBeenCalled();
     expect(spies.importCookies).toHaveBeenCalled();
     expect(spies.exportCookies).toHaveBeenCalled();
     expect(spies.listProfiles).toHaveBeenCalled();
@@ -618,6 +664,8 @@ describe('router: exhaustiveness', () => {
       'cookies/set',
       'cookies/delete',
       'cookies/deleteAll',
+      'cookies/lock',
+      'cookies/unlock',
       'cookies/import',
       'cookies/export',
       'profiles/list',
@@ -734,5 +782,85 @@ describe('router: requireProfile guard', () => {
       name: 'UserFacingError',
       message: 'Profile not found',
     });
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// §K  Cookie lock/unlock — full lifecycle via handleRequest (real service)
+// ══════════════════════════════════════════════════════════════════════════
+
+describe('router: cookies/lock → cookies/list → cookies/delete → cookies/unlock lifecycle', () => {
+  it('lock → list(locked:true) → delete(no-op) → unlock → delete(removed)', async () => {
+    // Seed the cookie in fakeChrome storage
+    control.seedCookies([{ name: 'lifecycle', domain: 'example.com', path: '/' }]);
+
+    // STEP 1: lock via router
+    const lockResult = await handleRequest({
+      type: 'cookies/lock',
+      cookie: { name: 'lifecycle', domain: 'example.com', path: '/' },
+    });
+    expect(lockResult).toBeUndefined();
+
+    // STEP 2: list shows locked:true
+    const listed = (await handleRequest({
+      type: 'cookies/list',
+      origin: 'https://example.com',
+    })) as Array<{ name: string; locked?: boolean }>;
+    const rec = listed.find((c) => c.name === 'lifecycle');
+    expect(rec).toBeDefined();
+    expect(rec!.locked).toBe(true);
+
+    // STEP 3: delete is a no-op (cookie survives)
+    const deleteResult = await handleRequest({
+      type: 'cookies/delete',
+      cookie: { name: 'lifecycle', domain: 'example.com', path: '/' },
+    });
+    expect(deleteResult).toBeUndefined();
+    expect(control.getCookies().some((c) => c.name === 'lifecycle')).toBe(true);
+
+    // STEP 4: unlock via router
+    const unlockResult = await handleRequest({
+      type: 'cookies/unlock',
+      cookie: { name: 'lifecycle', domain: 'example.com', path: '/' },
+    });
+    expect(unlockResult).toBeUndefined();
+
+    // STEP 5: delete now removes it
+    await handleRequest({
+      type: 'cookies/delete',
+      cookie: { name: 'lifecycle', domain: 'example.com', path: '/' },
+    });
+    expect(control.getCookies().some((c) => c.name === 'lifecycle')).toBe(false);
+  });
+
+  it('cookies/lock routes to cookieService.lockCookie (not some other service)', async () => {
+    // Spy-based wiring check: lock must call lockCookie, NOT unlockCookie or deleteCookie
+    const lockSpy = vi.spyOn(cookieService, 'lockCookie').mockResolvedValue(undefined);
+    const unlockSpy = vi.spyOn(cookieService, 'unlockCookie').mockResolvedValue(undefined);
+    const deleteSpy = vi.spyOn(cookieService, 'deleteCookie').mockResolvedValue(undefined);
+
+    await handleRequest({
+      type: 'cookies/lock',
+      cookie: { name: 'x', domain: 'a.com', path: '/' },
+    });
+
+    expect(lockSpy).toHaveBeenCalledTimes(1);
+    expect(unlockSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('cookies/unlock routes to cookieService.unlockCookie (not some other service)', async () => {
+    const lockSpy = vi.spyOn(cookieService, 'lockCookie').mockResolvedValue(undefined);
+    const unlockSpy = vi.spyOn(cookieService, 'unlockCookie').mockResolvedValue(undefined);
+    const deleteSpy = vi.spyOn(cookieService, 'deleteCookie').mockResolvedValue(undefined);
+
+    await handleRequest({
+      type: 'cookies/unlock',
+      cookie: { name: 'x', domain: 'a.com', path: '/' },
+    });
+
+    expect(unlockSpy).toHaveBeenCalledTimes(1);
+    expect(lockSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
   });
 });
