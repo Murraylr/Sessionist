@@ -277,8 +277,10 @@ describe('backgroundMessageListener — valid message dispatching', () => {
     expect((response.value as Record<string, unknown>)?.theme).toBe('dark');
   });
 
-  it('failure path: stub service → { ok: false, error: string }', async () => {
-    // cookies/list is a stub (throws NotImplementedError); error must be wrapped.
+  it('failure path: failing service → { ok: false, error: string }', async () => {
+    // A service that throws (here: a real chrome.cookies.getAll failure) must be
+    // wrapped into an error envelope rather than rejecting the listener.
+    control.setFailure({ cookieGetAll: true });
     const response = (await invoke({ type: 'cookies/list', origin: 'https://example.com' })) as {
       ok: boolean;
       error: string;
@@ -288,13 +290,15 @@ describe('backgroundMessageListener — valid message dispatching', () => {
     expect(response.error.length).toBeGreaterThan(0);
   });
 
-  it('error string from a stub does NOT contain raw internal detail beyond NotImplementedError message', async () => {
+  it('error string from a failing service does NOT contain raw internal detail / secret input', async () => {
+    // Force a real failure so the sanitizer runs on a non-safe Error.
+    control.setFailure({ cookieGetAll: true });
     const response = (await invoke({
       type: 'cookies/list',
       origin: 'https://secret.bank.com',
     })) as { ok: boolean; error: string };
     expect(response.ok).toBe(false);
-    // The error may contain "NotImplementedError" but must not contain the origin.
+    // A non-safe error is reduced to a generic string and must not leak the origin.
     expect(response.error).not.toContain('secret.bank.com');
   });
 
@@ -314,7 +318,8 @@ describe('backgroundMessageListener — valid message dispatching', () => {
   });
 
   it('sendResponse is called EXACTLY once on error — kills double-sendResponse mutation', async () => {
-    // cookies/list is a stub (throws NotImplementedError).
+    // Force cookies/list to throw a real error via fault injection.
+    control.setFailure({ cookieGetAll: true });
     const sendResponse = vi.fn();
     const kept = backgroundMessageListener(
       { type: 'cookies/list', origin: 'https://x.com' },

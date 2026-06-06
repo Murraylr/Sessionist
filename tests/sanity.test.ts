@@ -13,7 +13,6 @@ import {
 } from '@/services/storage/settingsRepository';
 import { listCookies } from '@/services/cookies/cookieService';
 import { readPageStorage } from '@/services/capture/pageScript';
-import { NotImplementedError } from '@/lib/result';
 
 describe('harness: chrome.storage', () => {
   it('round-trips and applies defaults (settingsRepository is implemented → green)', async () => {
@@ -57,9 +56,18 @@ describe('harness: chrome.scripting executes the injected fn against tab storage
   });
 });
 
-describe('red-but-clean: unimplemented service reaches real code', () => {
-  it('listCookies throws NotImplementedError (not an infra error)', async () => {
+describe('service reaches real code', () => {
+  it('listCookies resolves to an array for a granted origin (implemented)', async () => {
     control.grantOrigin('https://example.com/*');
-    await expect(listCookies('https://example.com')).rejects.toBeInstanceOf(NotImplementedError);
+    control.seedCookies([{ name: 'a', domain: 'example.com' }]);
+    const cookies = await listCookies('https://example.com');
+    expect(Array.isArray(cookies)).toBe(true);
+    expect(cookies.map((c) => c.name)).toContain('a');
+  });
+
+  it('surfaces a real infra failure as a rejection (not a swallowed error)', async () => {
+    control.grantOrigin('https://example.com/*');
+    control.setFailure({ cookieGetAll: true });
+    await expect(listCookies('https://example.com')).rejects.toBeInstanceOf(Error);
   });
 });
