@@ -15,7 +15,7 @@
  * Golden rule: never assert NotImplementedError is thrown.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { control } from '../harness/fakeChrome';
 import { captureProfile } from '@/services/profiles/captureService';
 import { switchToProfile } from '@/services/profiles/switchEngine';
@@ -492,5 +492,118 @@ describe('Cross-cutting: partial failure invariants (CONTRACTS §3)', () => {
     for (const r of result.results) {
       expect(allowedStatuses.has(r.status)).toBe(true);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Additional mutation-killing cross-scenario tests
+// ---------------------------------------------------------------------------
+
+describe('Cross-cutting: mutation sweep — partial failure scenarios', () => {
+  it('cookieSet failure: snapshot precedes cookie clear (snapshot has pre-clear cookies)', async () => {
+    /**
+     * Mutation kill: swap(snapshot, clear) — a mutation that clears cookies before
+     * taking the snapshot would give an empty snapshot (no recovery).
+     */
+    seedCookies('example.com', [['pre_clear_cookie', 'pcv']]);
+    const tab = grantAndAddTab('https://example.com/');
+    const profile = makeProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [makeCookie({ name: 'post_cookie', domain: 'example.com' })],
+      localStorage: {},
+      sessionStorage: {},
+    });
+    control.setFailure({ cookieSet: true });
+    const result = await persistAndSwitch(profile, tab.id);
+    control.setFailure({ cookieSet: false });
+    // Snapshot must contain the pre-switch cookie.
+    const snap = await getSnapshot(result.snapshotId);
+    expect(snap).toBeDefined();
+    expect(snap!.cookies.some((c) => c.name === 'pre_clear_cookie')).toBe(true);
+  });
+
+  it('cookieSet failure: succeeded=false and snapshot is persisted (key invariant)', async () => {
+    /**
+     * Mutation kill: swap(snapshot, clear) — snapshot must precede clear+apply.
+     * With cookieSet failure, we can verify:
+     *   1. succeeded=false (cookie store failed)
+     *   2. snapshot is retrievable (taken before apply)
+     */
+    seedCookies('example.com', [['pre_cookie', 'pre_val']]);
+    const tab = grantAndAddTab('https://example.com/');
+    control.setFailure({ cookieSet: true });
+    const profile = makeProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [makeCookie({ name: 'new_c', domain: 'example.com' })],
+      localStorage: {},
+      sessionStorage: {},
+    });
+    const result = await persistAndSwitch(profile, tab.id);
+    control.setFailure({ cookieSet: false });
+    expect(result.succeeded).toBe(false);
+    const snap = await getSnapshot(result.snapshotId);
+    expect(snap).toBeDefined();
+    // Snapshot must contain pre-switch data (taken before apply).
+    expect(snap!.cookies.some((c) => c.name === 'pre_cookie')).toBe(true);
+  });
+
+  it('matrix (a→e): every scenario produces succeeded=true when no failures injected', async () => {
+    const scenarios = [
+      {
+        name: 'a-cookies',
+        origin: 'https://a.com',
+        cookies: [makeCookie({ name: 's', domain: 'a.com' })],
+        ls: {},
+        ss: {},
+      },
+      { name: 'c-spa', origin: 'https://c.com', cookies: [], ls: { token: 'jwt' }, ss: {} },
+      { name: 'e-idb', origin: 'https://e.com', cookies: [], ls: {}, ss: {} },
+    ];
+    for (const s of scenarios) {
+      const tab = grantAndAddTab(`${s.origin}/`);
+      const profile = makeProfile({
+        name: s.name,
+        origin: s.origin,
+        domainScope: [s.origin],
+        cookies: s.cookies,
+        localStorage: s.ls,
+        sessionStorage: s.ss,
+      });
+      const result = await persistAndSwitch(profile, tab.id);
+      // No failure injected → succeeded must be true.
+      const realFailure = result.results.some((r) => r.status === 'failed');
+      expect(realFailure).toBe(false);
+      expect(result.succeeded).toBe(true);
+    }
+  });
+
+  it('matrix (d): CHIPS cookie applied with partitionKey preserved in store', async () => {
+    const tab = grantAndAddTab('https://embedded.example.com/');
+    const profile = makeProfile({
+      name: 'chips-applied',
+      origin: 'https://embedded.example.com',
+      domainScope: ['https://embedded.example.com'],
+      cookies: [
+        {
+          name: 'chipped',
+          value: 'chip_val',
+          domain: 'embedded.example.com',
+          path: '/',
+          secure: false,
+          httpOnly: false,
+          sameSite: 'unspecified',
+          partitionKey: 'https://top.com',
+        },
+      ],
+      localStorage: {},
+      sessionStorage: {},
+    });
+    const result = await persistAndSwitch(profile, tab.id);
+    expect(result.succeeded).toBe(true);
+    const applied = control.getCookies().find((c) => c.name === 'chipped');
+    expect(applied).toBeDefined();
+    expect(applied!.partitionKey).toBeDefined();
   });
 });

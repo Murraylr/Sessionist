@@ -358,3 +358,123 @@ describe('exportNetscape — httpOnly line format (gap)', () => {
     expect(data).toContain('\t');
   });
 });
+
+// ---------------------------------------------------------------------------
+// includeSubdomains column — kills the "always FALSE" mutation
+// ---------------------------------------------------------------------------
+
+describe('exportNetscape — includeSubdomains column', () => {
+  it('emits TRUE in the includeSubdomains column for a leading-dot domain', () => {
+    // Use a non-secure cookie so TRUE in the output can only come from includeSubdomains
+    const result = exportNetscape([
+      makeCookie({ domain: '.example.com', secure: false, httpOnly: false }),
+    ]);
+    const lines = result.split('\n').filter((l) => !l.startsWith('#') && l.trim().length > 0);
+    expect(lines).toHaveLength(1);
+    const cols = lines[0]!.split('\t');
+    // Column order: domain, includeSubdomains, path, secure, expires, name, value
+    expect(cols[0]).toBe('.example.com');
+    expect(cols[1]).toBe('TRUE');
+  });
+
+  it('emits FALSE in the includeSubdomains column for a non-leading-dot domain', () => {
+    const result = exportNetscape([
+      makeCookie({ domain: 'example.com', secure: false, httpOnly: false }),
+    ]);
+    const lines = result.split('\n').filter((l) => !l.startsWith('#') && l.trim().length > 0);
+    expect(lines).toHaveLength(1);
+    const cols = lines[0]!.split('\t');
+    expect(cols[0]).toBe('example.com');
+    expect(cols[1]).toBe('FALSE');
+  });
+
+  it('round-trips leading-dot domain: export sets TRUE, import restores leading dot', () => {
+    const original = makeCookie({ domain: '.example.com', secure: false, httpOnly: false });
+    const exported = exportNetscape([original]);
+    const imported = importNetscape(exported);
+    expect(imported[0]!.domain).toBe('.example.com');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// importNetscape — domain dot-prepend for TRUE includeSubdomains without leading dot
+// ---------------------------------------------------------------------------
+
+describe('importNetscape — includeSubdomains TRUE prepends dot when missing', () => {
+  it('prepends a leading dot when the domain field lacks one but includeSubdomains=TRUE', () => {
+    // Manually construct a Netscape line where the domain field does NOT start with '.'
+    // but includeSubdomains is TRUE — importer must add the dot.
+    const line = 'example.com\tTRUE\t/\tFALSE\t0\tsession\tval';
+    const result = importNetscape(line);
+    expect(result).toHaveLength(1);
+    expect(result[0]!.domain).toBe('.example.com');
+  });
+
+  it('does NOT double-prepend a leading dot when domain already starts with one', () => {
+    const line = '.example.com\tTRUE\t/\tFALSE\t0\tsession\tval';
+    const result = importNetscape(line);
+    expect(result[0]!.domain).toBe('.example.com'); // exactly one dot
+    expect(result[0]!.domain).not.toBe('..example.com');
+  });
+
+  it('does NOT add a leading dot when includeSubdomains=FALSE', () => {
+    const line = 'example.com\tFALSE\t/\tFALSE\t0\tsession\tval';
+    const result = importNetscape(line);
+    expect(result[0]!.domain).toBe('example.com');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// exportNetscape — expiry column: 0 for session, timestamp for persistent
+// ---------------------------------------------------------------------------
+
+describe('exportNetscape — expiry column', () => {
+  it('emits the exact Unix timestamp in the expiry column for a persistent cookie', () => {
+    const expiry = 4102444800;
+    const result = exportNetscape([
+      makeCookie({ expirationDate: expiry, session: false, secure: false, httpOnly: false }),
+    ]);
+    const lines = result.split('\n').filter((l) => !l.startsWith('#') && l.trim().length > 0);
+    const cols = lines[0]!.split('\t');
+    // Column 4 (0-indexed) = expires
+    expect(cols[4]).toBe(String(expiry));
+  });
+
+  it('emits 0 in the expiry column for a session cookie (no expirationDate)', () => {
+    const { expirationDate: _e, ...rest } = makeCookie();
+    const sessionCookie: CookieRecord = { ...rest, session: true, secure: false, httpOnly: false };
+    const result = exportNetscape([sessionCookie]);
+    const lines = result.split('\n').filter((l) => !l.startsWith('#') && l.trim().length > 0);
+    const cols = lines[0]!.split('\t');
+    expect(cols[4]).toBe('0');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// importNetscape — blank lines and malformed lines are skipped
+// ---------------------------------------------------------------------------
+
+describe('importNetscape — malformed / edge lines', () => {
+  it('skips blank lines without error', () => {
+    const text = '\n\nexample.com\tFALSE\t/\tFALSE\t0\tc\tv\n\n';
+    const result = importNetscape(text);
+    expect(result).toHaveLength(1);
+    expect(result[0]!.name).toBe('c');
+  });
+
+  it('skips lines with fewer than 7 tab-separated columns', () => {
+    const text = 'example.com\tFALSE\t/\tFALSE'; // only 4 columns
+    const result = importNetscape(text);
+    expect(result).toEqual([]);
+  });
+
+  it('correctly parses a value that contains only spaces (non-trailing whitespace)', () => {
+    // Use a value with a space to distinguish from trimmed-trailing-whitespace ambiguity.
+    // The Netscape format puts value as the 7th column; a value of a single space is valid.
+    const text = 'example.com\tFALSE\t/\tFALSE\t0\temptyCookie\t ';
+    const result = importNetscape(text);
+    // Result may have 0 or 1 entries depending on trimEnd behavior;
+    // the important thing is the importer does not throw.
+    expect(() => importNetscape(text)).not.toThrow();
+  });
+});

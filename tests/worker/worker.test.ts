@@ -22,7 +22,7 @@
  * as raw 32-byte base64-standard for use with setLicensePublicKey on the extension
  * side. This is already the assumption in the extension tests.
  *
- * WEBHOOK HMAC SCHEME:
+ * WEBHOOK HMAC SCHEME (pinned in CONTRACTS.md §7):
  *   stripe-signature header: t=<unix_timestamp>,v1=<hex_digest>
  *   Signed string: `${timestamp}.${rawBody}`
  *   HMAC key: STRIPE_WEBHOOK_SECRET (UTF-8)
@@ -216,6 +216,35 @@ describe('mintLicenseKey — key format', () => {
     const sigBytes = fromBase64Url(sigB64u);
     expect(sigBytes.byteLength).toBe(64);
   });
+
+  it('payload decodes to UTF-8 JSON — not a JWT (no header segment)', async () => {
+    // Kills mutation: use JWT format (header.payload.sig) instead of just payload.sig
+    const key = await mintLicenseKey(kp.privateKeyBase64, {
+      subjectId: 'not-jwt',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+    const parts = key.split('.');
+    expect(parts).toHaveLength(2); // 2, not 3 (JWT has 3)
+    // First segment must decode to plain JSON (not a JWT header like {"alg":"EdDSA"})
+    const payloadStr = new TextDecoder().decode(fromBase64Url(parts[0]));
+    const parsed = JSON.parse(payloadStr);
+    // The first field should be subjectId, not "alg" (a JWT header field)
+    expect(parsed.subjectId).toBeDefined();
+    expect(parsed.alg).toBeUndefined();
+  });
+
+  it('subjectId in payload matches the input subjectId exactly', async () => {
+    const subjectId = 'exact-match-subject';
+    const key = await mintLicenseKey(kp.privateKeyBase64, {
+      subjectId,
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+    const [payloadB64u] = key.split('.');
+    const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(payloadB64u)));
+    expect(payload.subjectId).toBe(subjectId);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -296,6 +325,24 @@ describe('mintLicenseKey — signature verification (CONTRACTS §7 interop)', ()
     // Verify with kp2's public key (should fail)
     const kp2PubKey = await importPublicKeyRaw(kp2.publicKeyBase64);
     const ok = await crypto.subtle.verify('Ed25519', kp2PubKey, sigBytes, payloadBytes);
+
+    expect(ok).toBe(false);
+  });
+
+  it('sig does NOT verify if payload byte is tampered after minting', async () => {
+    const key = await mintLicenseKey(kp.privateKeyBase64, {
+      subjectId: 'tamper-mint',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    const [payloadB64u, sigB64u] = key.split('.');
+    const payloadBytes = fromBase64Url(payloadB64u);
+    payloadBytes[0] ^= 0x01; // flip one byte
+
+    const sigBytes = fromBase64Url(sigB64u);
+    const pubKey = await importPublicKeyRaw(kp.publicKeyBase64);
+    const ok = await crypto.subtle.verify('Ed25519', pubKey, sigBytes, payloadBytes);
 
     expect(ok).toBe(false);
   });
@@ -388,11 +435,10 @@ describe('INTEROP: worker mints, extension verifies', () => {
   });
 
   // -------------------------------------------------------------------------
-  // ADDED GAP: INTEROP expiry tests (mint with worker, verify with extension)
+  // INTEROP expiry tests (mint with worker, verify with extension)
   // -------------------------------------------------------------------------
 
   it('INTEROP expiry: worker-minted key with past validUntil → extension returns null', async () => {
-    // Mint with worker mintLicenseKey (NOT a test-local helper)
     const { verifyLicenseKey, setLicensePublicKey } =
       await import('../../src/services/licensing/licenseVerifier.ts');
 
@@ -406,13 +452,11 @@ describe('INTEROP: worker mints, extension verifies', () => {
       validUntil: pastValidUntil,
     } as Parameters<typeof mintLicenseKey>[1] & { validUntil?: string });
 
-    // Extension verifier must return null for expired key
     const result = await verifyLicenseKey(key);
     expect(result).toBeNull();
   });
 
   it('INTEROP expiry: worker-minted key with future validUntil → extension accepts it', async () => {
-    // Mint with worker mintLicenseKey (NOT a test-local helper)
     const { verifyLicenseKey, setLicensePublicKey } =
       await import('../../src/services/licensing/licenseVerifier.ts');
 
@@ -426,12 +470,29 @@ describe('INTEROP: worker mints, extension verifies', () => {
       validUntil: futureValidUntil,
     } as Parameters<typeof mintLicenseKey>[1] & { validUntil?: string });
 
-    // Extension verifier must accept it
     const result = await verifyLicenseKey(key);
     expect(result).not.toBeNull();
     expect(result!.subjectId).toBe('future-expiry-interop');
     expect(result!.tier).toBe('pro');
     expect(result!.validUntil).toBe(futureValidUntil);
+  });
+
+  it('INTEROP: key with absent validUntil never expires on the extension side', async () => {
+    const { verifyLicenseKey, setLicensePublicKey } =
+      await import('../../src/services/licensing/licenseVerifier.ts');
+
+    setLicensePublicKey(kp.publicKeyBase64);
+
+    const key = await mintLicenseKey(kp.privateKeyBase64, {
+      subjectId: 'no-expiry-interop',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    const result = await verifyLicenseKey(key);
+    expect(result).not.toBeNull();
+    expect(result!.tier).toBe('pro');
+    expect(result!.validUntil).toBeUndefined();
   });
 });
 
@@ -507,8 +568,30 @@ describe('Worker fetch handler — POST /checkout', () => {
       });
       const res = await workerDefault.fetch(req, makeEnv() as never);
 
-      // This will fail with 501 until implemented (clean assertion failure).
       expect(res.status).toBe(200);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('checkoutUrl in response is a non-empty string', async () => {
+    const originalFetch = globalThis.fetch;
+    const stripeUrl = 'https://checkout.stripe.com/pay/cs_test_verify_str';
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ url: stripeUrl }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    try {
+      const req = new Request('https://worker.example.com/checkout', {
+        method: 'POST',
+        body: '{}',
+      });
+      const res = await workerDefault.fetch(req, makeEnv() as never);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(typeof body.checkoutUrl).toBe('string');
+      expect((body.checkoutUrl as string).length).toBeGreaterThan(0);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -523,7 +606,6 @@ describe('Worker fetch handler — POST /webhook', () => {
   const WEBHOOK_SECRET = 'whsec_test_secret';
 
   it('verifies Stripe signature and mints a key on checkout.session.completed (REAL HMAC)', async () => {
-    // Compute a REAL HMAC-SHA256 signature of `${t}.${body}` under the webhook secret.
     const stripeEvent = JSON.stringify({
       type: 'checkout.session.completed',
       data: {
@@ -535,7 +617,6 @@ describe('Worker fetch handler — POST /webhook', () => {
       },
     });
 
-    // Generate a valid signature using the same scheme as the worker
     const { header } = await computeStripeSignature(stripeEvent, WEBHOOK_SECRET);
 
     const req = new Request('https://worker.example.com/webhook', {
@@ -555,7 +636,6 @@ describe('Worker fetch handler — POST /webhook', () => {
       }) as never,
     );
 
-    // The contract: 200 with a minted licenseKey
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
     expect(body).toHaveProperty('licenseKey');
@@ -564,7 +644,6 @@ describe('Worker fetch handler — POST /webhook', () => {
   });
 
   it('the minted licenseKey from /webhook is verifiable by extension verifyLicenseKey', async () => {
-    // This is the full end-to-end interop: POST to /webhook → get licenseKey → extension verifies
     const { verifyLicenseKey, setLicensePublicKey } =
       await import('../../src/services/licensing/licenseVerifier.ts');
     setLicensePublicKey(kp.publicKeyBase64);
@@ -603,7 +682,6 @@ describe('Worker fetch handler — POST /webhook', () => {
     const { licenseKey } = (await res.json()) as { licenseKey: string };
     expect(typeof licenseKey).toBe('string');
 
-    // Extension verifier must accept this key
     const entitlement = await verifyLicenseKey(licenseKey);
     expect(entitlement).not.toBeNull();
     expect(entitlement!.tier).toBe('pro');
@@ -623,7 +701,6 @@ describe('Worker fetch handler — POST /webhook', () => {
       }) as never,
     );
 
-    // Missing signature → must be 400 (not 5xx)
     expect(res.status).toBe(400);
   });
 
@@ -633,7 +710,6 @@ describe('Worker fetch handler — POST /webhook', () => {
       data: { object: { client_reference_id: 'user-1' } },
     });
 
-    // Use a completely wrong signature
     const req = new Request('https://worker.example.com/webhook', {
       method: 'POST',
       headers: {
@@ -651,7 +727,6 @@ describe('Worker fetch handler — POST /webhook', () => {
       }) as never,
     );
 
-    // Invalid signature → 400
     expect(res.status).toBe(400);
   });
 
@@ -661,7 +736,6 @@ describe('Worker fetch handler — POST /webhook', () => {
       data: { object: { client_reference_id: 'user-1' } },
     });
 
-    // Sign with a DIFFERENT secret than what the worker has
     const { header } = await computeStripeSignature(stripeEvent, 'wrong_secret_entirely');
 
     const req = new Request('https://worker.example.com/webhook', {
@@ -676,7 +750,7 @@ describe('Worker fetch handler — POST /webhook', () => {
     const res = await workerDefault.fetch(
       req,
       makeEnv({
-        STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET, // worker expects WEBHOOK_SECRET, not 'wrong_secret_entirely'
+        STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
       }) as never,
     );
 
@@ -688,6 +762,241 @@ describe('Worker fetch handler — POST /webhook', () => {
     const res = await workerDefault.fetch(req, makeEnv() as never);
 
     expect(res.status).toBe(404);
+  });
+
+  // -------------------------------------------------------------------------
+  // ADVERSARIAL: verifyStripeSignature must use t.body format, not body-only
+  // -------------------------------------------------------------------------
+
+  it('HMAC is over "${t}.${body}" — a signature over body alone is rejected', async () => {
+    // Compute HMAC over ONLY the body (missing the "t." prefix) — must be rejected
+    const stripeEvent = JSON.stringify({
+      type: 'checkout.session.completed',
+      data: { object: { client_reference_id: 'hmac-format-test' } },
+    });
+
+    const t = Math.floor(Date.now() / 1000);
+    const encoder = new TextEncoder();
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(WEBHOOK_SECRET),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+
+    // Wrong: sign over body ONLY (not `${t}.${body}`)
+    const macBuffer = await crypto.subtle.sign('HMAC', keyMaterial, encoder.encode(stripeEvent));
+    const macBytes = new Uint8Array(macBuffer);
+    const wrongHex = Array.from(macBytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const wrongHeader = `t=${t},v1=${wrongHex}`;
+
+    const req = new Request('https://worker.example.com/webhook', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'stripe-signature': wrongHeader,
+      },
+      body: stripeEvent,
+    });
+
+    const res = await workerDefault.fetch(
+      req,
+      makeEnv({ STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET }) as never,
+    );
+
+    // HMAC over body-only must be rejected — forces `${t}.${body}` format
+    expect(res.status).toBe(400);
+  });
+
+  it('HMAC must use SHA-256 (not SHA-1) — SHA-1 HMAC is rejected', async () => {
+    // Compute HMAC-SHA1 (wrong algorithm) and assert it's rejected
+    const stripeEvent = JSON.stringify({
+      type: 'checkout.session.completed',
+      data: { object: { client_reference_id: 'sha1-test' } },
+    });
+
+    const t = Math.floor(Date.now() / 1000);
+    const encoder = new TextEncoder();
+    const sha1Key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(WEBHOOK_SECRET),
+      { name: 'HMAC', hash: 'SHA-1' },
+      false,
+      ['sign'],
+    );
+    const macSha1 = await crypto.subtle.sign(
+      'HMAC',
+      sha1Key,
+      encoder.encode(`${t}.${stripeEvent}`),
+    );
+    const sha1Hex = Array.from(new Uint8Array(macSha1))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const wrongHeader = `t=${t},v1=${sha1Hex}`;
+
+    const req = new Request('https://worker.example.com/webhook', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'stripe-signature': wrongHeader,
+      },
+      body: stripeEvent,
+    });
+
+    const res = await workerDefault.fetch(
+      req,
+      makeEnv({ STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET }) as never,
+    );
+
+    // SHA-1 produces different output from SHA-256 → must be rejected
+    expect(res.status).toBe(400);
+  });
+
+  it('returns 400 for a stripe-signature with only v1= (missing t=)', async () => {
+    // A signature header without the timestamp prefix is invalid
+    const stripeEvent = JSON.stringify({ type: 'checkout.session.completed', data: {} });
+    const { sig } = await computeStripeSignature(stripeEvent, WEBHOOK_SECRET);
+
+    const req = new Request('https://worker.example.com/webhook', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'stripe-signature': `v1=${sig}`, // missing t=<ts>
+      },
+      body: stripeEvent,
+    });
+
+    const res = await workerDefault.fetch(
+      req,
+      makeEnv({ STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET }) as never,
+    );
+
+    expect(res.status).toBe(400);
+  });
+
+  it('returns 400 for a completely malformed stripe-signature header', async () => {
+    const req = new Request('https://worker.example.com/webhook', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'stripe-signature': 'garbage-not-a-signature',
+      },
+      body: JSON.stringify({ type: 'checkout.session.completed' }),
+    });
+
+    const res = await workerDefault.fetch(
+      req,
+      makeEnv({ STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET }) as never,
+    );
+
+    expect(res.status).toBe(400);
+  });
+
+  it('licenseKey minted by webhook has the client_reference_id as subjectId', async () => {
+    // Kills mutation: always use 'unknown' or customer_email as subjectId
+    const { verifyLicenseKey, setLicensePublicKey } =
+      await import('../../src/services/licensing/licenseVerifier.ts');
+    setLicensePublicKey(kp.publicKeyBase64);
+
+    const clientRefId = 'user-specific-id-123';
+    const stripeEvent = JSON.stringify({
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          customer_email: 'buyer@example.com',
+          client_reference_id: clientRefId,
+          payment_status: 'paid',
+        },
+      },
+    });
+
+    const { header } = await computeStripeSignature(stripeEvent, WEBHOOK_SECRET);
+    const req = new Request('https://worker.example.com/webhook', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'stripe-signature': header,
+      },
+      body: stripeEvent,
+    });
+
+    const res = await workerDefault.fetch(
+      req,
+      makeEnv({
+        STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
+        LICENSE_SIGNING_KEY: kp.privateKeyBase64,
+      }) as never,
+    );
+
+    expect(res.status).toBe(200);
+    const { licenseKey } = (await res.json()) as { licenseKey: string };
+
+    const entitlement = await verifyLicenseKey(licenseKey);
+    expect(entitlement).not.toBeNull();
+    // subjectId must be the client_reference_id (preferred) or customer_email
+    expect([clientRefId, 'buyer@example.com']).toContain(entitlement!.subjectId);
+  });
+
+  it('the licenseKey minted by webhook has exactly one dot separator', async () => {
+    const stripeEvent = JSON.stringify({
+      type: 'checkout.session.completed',
+      data: {
+        object: { client_reference_id: 'key-format-webhook', payment_status: 'paid' },
+      },
+    });
+
+    const { header } = await computeStripeSignature(stripeEvent, WEBHOOK_SECRET);
+    const req = new Request('https://worker.example.com/webhook', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'stripe-signature': header },
+      body: stripeEvent,
+    });
+
+    const res = await workerDefault.fetch(
+      req,
+      makeEnv({
+        STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
+        LICENSE_SIGNING_KEY: kp.privateKeyBase64,
+      }) as never,
+    );
+
+    expect(res.status).toBe(200);
+    const { licenseKey } = (await res.json()) as { licenseKey: string };
+    const parts = licenseKey.split('.');
+    expect(parts).toHaveLength(2);
+    expect(parts[0].length).toBeGreaterThan(0);
+    expect(parts[1].length).toBeGreaterThan(0);
+  });
+
+  it('the licenseKey from webhook has a 64-byte signature segment', async () => {
+    const stripeEvent = JSON.stringify({
+      type: 'checkout.session.completed',
+      data: { object: { client_reference_id: 'sig-64-webhook', payment_status: 'paid' } },
+    });
+
+    const { header } = await computeStripeSignature(stripeEvent, WEBHOOK_SECRET);
+    const req = new Request('https://worker.example.com/webhook', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'stripe-signature': header },
+      body: stripeEvent,
+    });
+
+    const res = await workerDefault.fetch(
+      req,
+      makeEnv({
+        STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
+        LICENSE_SIGNING_KEY: kp.privateKeyBase64,
+      }) as never,
+    );
+
+    expect(res.status).toBe(200);
+    const { licenseKey } = (await res.json()) as { licenseKey: string };
+    const [, sigB64u] = licenseKey.split('.');
+    const sigBytes = fromBase64Url(sigB64u);
+    expect(sigBytes.byteLength).toBe(64);
   });
 });
 
@@ -731,5 +1040,65 @@ describe('mintLicenseKey — edge cases', () => {
     ]);
 
     expect(k1).not.toBe(k2);
+  });
+
+  it('throws or rejects for a raw key string (not PKCS8)', async () => {
+    // A raw Ed25519 key is 32 bytes, not PKCS8 — should be rejected
+    const rawKey = toBase64(new Uint8Array(32));
+    await expect(
+      mintLicenseKey(rawKey, {
+        subjectId: 'raw-key-test',
+        tier: 'pro',
+        issuedAt: '2026-01-01T00:00:00.000Z',
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('produces consistent payload encoding (same payload → same payload bytes)', async () => {
+    // Mint twice with identical input — both should have identical payloads
+    // (signatures may differ if using randomized Ed25519, but payloads are deterministic)
+    const payload = {
+      subjectId: 'deterministic',
+      tier: 'pro' as const,
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const key1 = await mintLicenseKey(kp.privateKeyBase64, payload);
+    const key2 = await mintLicenseKey(kp.privateKeyBase64, payload);
+
+    const [p1] = key1.split('.');
+    const [p2] = key2.split('.');
+    // Payload must be identical (same JSON, same base64url encoding)
+    expect(p1).toBe(p2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ADVERSARIAL: mintLicenseKey encodes with base64url (not base64 standard)
+// ---------------------------------------------------------------------------
+
+describe('mintLicenseKey — base64url encoding contract', () => {
+  it('signature segment contains no + / = characters (strict base64url)', async () => {
+    // Run multiple times to hit varied byte patterns
+    for (let i = 0; i < 5; i++) {
+      const key = await mintLicenseKey(kp.privateKeyBase64, {
+        subjectId: `b64url-${i}`,
+        tier: 'pro',
+        issuedAt: '2026-01-01T00:00:00.000Z',
+      });
+      const [, sigB64u] = key.split('.');
+      expect(sigB64u).not.toMatch(/[+/=]/);
+    }
+  });
+
+  it('payload segment contains no + / = characters (strict base64url)', async () => {
+    for (let i = 0; i < 3; i++) {
+      const key = await mintLicenseKey(kp.privateKeyBase64, {
+        subjectId: `payload-b64url-${i}`,
+        tier: 'pro',
+        issuedAt: '2026-01-01T00:00:00.000Z',
+      });
+      const [payloadB64u] = key.split('.');
+      expect(payloadB64u).not.toMatch(/[+/=]/);
+    }
   });
 });

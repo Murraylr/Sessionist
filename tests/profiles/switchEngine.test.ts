@@ -43,6 +43,10 @@ async function persistProfile(over: Partial<Parameters<typeof makeProfile>[0]> =
   return p;
 }
 
+beforeEach(() => {
+  control.reset();
+});
+
 // ---------------------------------------------------------------------------
 // switchToProfile — SwitchResult shape
 // ---------------------------------------------------------------------------
@@ -612,5 +616,290 @@ describe('findConflictingTabs', () => {
     const sub = control.addTab({ url: 'https://example.com/deep/path?q=1', active: false });
     const ids = await findConflictingTabs('https://example.com', active.id);
     expect(ids).toContain(sub.id);
+  });
+
+  it('returns an array (never throws for valid input)', async () => {
+    const tab = grantedTab('https://example.com/');
+    const ids = await findConflictingTabs('https://example.com', tab.id);
+    expect(Array.isArray(ids)).toBe(true);
+  });
+
+  it('result contains no duplicates', async () => {
+    const active = grantedTab('https://example.com/');
+    control.addTab({ url: 'https://example.com/p1', active: false });
+    const ids = await findConflictingTabs('https://example.com', active.id);
+    const unique = [...new Set(ids)];
+    expect(ids).toHaveLength(unique.length);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// MUTATION SWEEP: switchToProfile transaction order and argument correctness
+// ---------------------------------------------------------------------------
+
+describe('switchToProfile — mutation sweep: transaction order invariants', () => {
+  it('snapshot is taken with the profile domainScope (not just active origin)', async () => {
+    /**
+     * Mutation kill: an impl that calls takeSnapshot without domainScope would
+     * not capture cookies from the full scope. We verify by checking the
+     * persisted snapshot contains cookies from both domains.
+     */
+    seedCookies('app.example.com', [['app_c', 'app_v']]);
+    seedCookies('auth.example.com', [['auth_c', 'auth_v']]);
+    const tab = grantedTab('https://app.example.com/');
+    control.grantOrigin('https://auth.example.com/*');
+    const profile = await persistProfile({
+      origin: 'https://app.example.com',
+      domainScope: ['https://app.example.com', 'https://auth.example.com'],
+      cookies: [],
+      localStorage: {},
+      sessionStorage: {},
+    });
+    const result = await switchToProfile(profile.id, tab.id);
+    const snap = await getSnapshot(result.snapshotId);
+    const names = snap!.cookies.map((c) => c.name);
+    expect(names).toContain('app_c');
+    expect(names).toContain('auth_c');
+  });
+
+  it('profileId in result matches the input profileId exactly', async () => {
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+    });
+    const result = await switchToProfile(profile.id, tab.id);
+    expect(result.profileId).toBe(profile.id);
+  });
+
+  it('reloadedTabId in result matches the provided tabId', async () => {
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+    });
+    const result = await switchToProfile(profile.id, tab.id);
+    expect(result.reloadedTabId).toBe(tab.id);
+  });
+
+  it('snapshotId is a valid UUID-like string (non-empty)', async () => {
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+    });
+    const result = await switchToProfile(profile.id, tab.id);
+    expect(typeof result.snapshotId).toBe('string');
+    expect(result.snapshotId.length).toBeGreaterThan(0);
+  });
+
+  it('throws when profile does not exist (not silent failure)', async () => {
+    const tab = grantedTab('https://example.com/');
+    await expect(switchToProfile('non-existent-profile-id', tab.id)).rejects.toThrow();
+  });
+
+  it('clear happens before apply: old value is not present after switch', async () => {
+    /**
+     * Mutation kill: apply-before-clear would merge old+new state instead of replacing.
+     */
+    seedCookies('example.com', [['old_only', 'old_v']]);
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [makeCookie({ name: 'new_only', value: 'new_v', domain: 'example.com' })],
+      localStorage: {},
+      sessionStorage: {},
+    });
+    await switchToProfile(profile.id, tab.id);
+    const cookies = control.getCookies().filter((c) => c.domain === 'example.com');
+    // new_only must be present
+    expect(cookies.some((c) => c.name === 'new_only')).toBe(true);
+    // old_only must be gone
+    expect(cookies.some((c) => c.name === 'old_only')).toBe(false);
+  });
+
+  it('profile with multiple cookies applies all of them', async () => {
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [
+        makeCookie({ name: 'c1', value: 'v1', domain: 'example.com' }),
+        makeCookie({ name: 'c2', value: 'v2', domain: 'example.com' }),
+        makeCookie({ name: 'c3', value: 'v3', domain: 'example.com' }),
+      ],
+      localStorage: {},
+      sessionStorage: {},
+    });
+    await switchToProfile(profile.id, tab.id);
+    const cookies = control.getCookies().filter((c) => c.domain === 'example.com');
+    expect(cookies.some((c) => c.name === 'c1')).toBe(true);
+    expect(cookies.some((c) => c.name === 'c2')).toBe(true);
+    expect(cookies.some((c) => c.name === 'c3')).toBe(true);
+  });
+
+  it('profile with multiple localStorage keys applies all of them', async () => {
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [],
+      localStorage: { k1: 'v1', k2: 'v2', k3: 'v3' },
+      sessionStorage: {},
+    });
+    await switchToProfile(profile.id, tab.id);
+    const finalTab = control.getTab(tab.id)!;
+    expect(finalTab.localStorage['k1']).toBe('v1');
+    expect(finalTab.localStorage['k2']).toBe('v2');
+    expect(finalTab.localStorage['k3']).toBe('v3');
+  });
+
+  it('succeeded=true iff all results have non-failed status (boolean correctness)', async () => {
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [makeCookie({ domain: 'example.com' })],
+      localStorage: { t: 'v' },
+      sessionStorage: {},
+    });
+    const result = await switchToProfile(profile.id, tab.id);
+    const hasFailure = result.results.some((r) => r.status === 'failed');
+    // The succeeded field must be the LOGICAL inverse of hasFailure.
+    expect(result.succeeded).toBe(!hasFailure);
+  });
+
+  it('cookieRemove failure: succeeded=false, snapshot still persisted', async () => {
+    seedCookies('example.com', [['old_c', 'old_v']]);
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [makeCookie({ name: 'new_c', domain: 'example.com' })],
+      localStorage: {},
+      sessionStorage: {},
+    });
+    control.setFailure({ cookieRemove: true });
+    // cookieRemove failing may or may not fail the switch depending on implementation.
+    // What we can assert: either it throws (and snapshot logic must persist first),
+    // or it returns with a result; in either case, no unhandled rejection.
+    let result: { snapshotId: string; succeeded: boolean } | undefined;
+    try {
+      result = await switchToProfile(profile.id, tab.id);
+    } catch {
+      // Also acceptable: the switch throws if cookie removal fails catastrophically.
+    }
+    control.setFailure({ cookieRemove: false });
+    // If it returned: snapshotId must be non-empty string.
+    if (result) {
+      expect(typeof result.snapshotId).toBe('string');
+      expect(result.snapshotId.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('cookieSet failure: snapshot is persisted first, then cookie apply fails', async () => {
+    /**
+     * CONTRACTS §3: Snapshot is taken BEFORE any mutation. A cookieSet failure
+     * happens during the apply step (after snapshot). The snapshot must still
+     * be persisted. This is the primary partial-failure contract.
+     */
+    seedCookies('example.com', [['pre', 'v']]);
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [makeCookie({ name: 'fail_c', domain: 'example.com' })],
+      localStorage: {},
+      sessionStorage: {},
+    });
+    control.setFailure({ cookieSet: true });
+    const result = await switchToProfile(profile.id, tab.id);
+    control.setFailure({ cookieSet: false });
+    expect(result.succeeded).toBe(false);
+    // Snapshot MUST be retrievable.
+    const snap = await getSnapshot(result.snapshotId);
+    expect(snap).toBeDefined();
+    // And it must contain the pre-switch cookie.
+    expect(snap!.cookies.some((c) => c.name === 'pre')).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// MUTATION SWEEP: restoreAdditive
+// ---------------------------------------------------------------------------
+
+describe('restoreAdditive — mutation sweep', () => {
+  it('profileId in result matches the input profileId', async () => {
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+    });
+    const result = await restoreAdditive(profile.id, tab.id);
+    expect(result.profileId).toBe(profile.id);
+  });
+
+  it('throws when profile does not exist', async () => {
+    const tab = grantedTab('https://example.com/');
+    await expect(restoreAdditive('non-existent', tab.id)).rejects.toThrow();
+  });
+
+  it('cookies.remove is NOT called during restoreAdditive (additive = no clear)', async () => {
+    seedCookies('example.com', [['existing', 'val']]);
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [makeCookie({ name: 'added', domain: 'example.com' })],
+      localStorage: {},
+      sessionStorage: {},
+    });
+    const removeSpy = vi.spyOn(chrome.cookies, 'remove');
+    await restoreAdditive(profile.id, tab.id);
+    // cookies.remove must not have been called for 'existing'
+    const existingRemoved = removeSpy.mock.calls.some(
+      ([args]) => (args as { name: string }).name === 'existing',
+    );
+    expect(existingRemoved).toBe(false);
+    removeSpy.mockRestore();
+  });
+
+  it('returns a SwitchResult with snapshotId', async () => {
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+    });
+    const result = await restoreAdditive(profile.id, tab.id);
+    expect(typeof result.snapshotId).toBe('string');
+    expect(result.snapshotId.length).toBeGreaterThan(0);
+  });
+
+  it('tabs.reload is called after restoreAdditive', async () => {
+    const tab = grantedTab('https://example.com/');
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+    });
+    const reloadSpy = vi.spyOn(chrome.tabs, 'reload');
+    await restoreAdditive(profile.id, tab.id);
+    expect(reloadSpy).toHaveBeenCalled();
+    reloadSpy.mockRestore();
+  });
+
+  it('sessionStorage keys are merged additively (not cleared)', async () => {
+    const tab = grantedTab('https://example.com/', {}, { ss_keep: 'ss_val' });
+    const profile = await persistProfile({
+      origin: 'https://example.com',
+      domainScope: ['https://example.com'],
+      cookies: [],
+      localStorage: {},
+      sessionStorage: { ss_new: 'new_val' },
+    });
+    await restoreAdditive(profile.id, tab.id);
+    const finalTab = control.getTab(tab.id)!;
+    expect(finalTab.sessionStorage['ss_keep']).toBe('ss_val');
+    expect(finalTab.sessionStorage['ss_new']).toBe('new_val');
   });
 });

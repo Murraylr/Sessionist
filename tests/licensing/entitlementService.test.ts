@@ -103,6 +103,10 @@ describe('getEntitlement', () => {
     expect(ent).not.toBeUndefined();
     expect(typeof ent).toBe('object');
   });
+
+  it('never throws — always returns an entitlement object even if storage is empty', async () => {
+    await expect(getEntitlement()).resolves.toBeDefined();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -171,6 +175,51 @@ describe('activateLicense — valid key', () => {
     const ent = await getEntitlement();
     expect(ent.subjectId).toBe('new-buyer');
     expect(ent.tier).toBe('pro');
+  });
+
+  it('returns pro (not null, not free) for a valid key — positive path', async () => {
+    // Kills mutation: always return FREE / return null
+    const key = await mintKey(kp, {
+      subjectId: 'always-pro',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+    const ent = await activateLicense(key);
+    expect(ent).not.toBeNull();
+    expect(ent.tier).toBe('pro');
+    expect(ent.subjectId).toBe('always-pro');
+  });
+
+  it('persists the signed licenseKey string to storage (not just entitlement object)', async () => {
+    // Kills mutation: only persist {tier:'pro'} without the key — re-verify would fail
+    const key = await mintKey(kp, {
+      subjectId: 'key-persist',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await activateLicense(key);
+
+    const storage = control.getStorage();
+    const storedKey = storage['licenseKey'];
+    expect(typeof storedKey).toBe('string');
+    expect(storedKey).toBe(key);
+  });
+
+  it('getEntitlement re-reads from storage (not memory) after activation', async () => {
+    const key = await mintKey(kp, {
+      subjectId: 'storage-read',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await activateLicense(key);
+
+    // Call getEntitlement multiple times — each call re-reads from storage
+    const ent1 = await getEntitlement();
+    const ent2 = await getEntitlement();
+    expect(ent1.tier).toBe('pro');
+    expect(ent2.tier).toBe('pro');
+    expect(ent1.subjectId).toBe('storage-read');
+    expect(ent2.subjectId).toBe('storage-read');
   });
 });
 
@@ -267,6 +316,45 @@ describe('activateLicense — invalid key', () => {
     const ent = await getEntitlement();
     expect(ent.tier).toBe('free');
   });
+
+  it('does not write licenseKey to storage for an invalid key', async () => {
+    // Kills mutation: persist key unconditionally (skip verify-then-persist logic)
+    const badKey = 'completely.invalid';
+    try {
+      await activateLicense(badKey);
+    } catch {
+      // ok
+    }
+
+    const storage = control.getStorage();
+    // Either no licenseKey stored, or it's not the invalid bad key
+    if ('licenseKey' in storage) {
+      expect(storage['licenseKey']).not.toBe(badKey);
+    }
+    // And getEntitlement must still return free
+    const ent = await getEntitlement();
+    expect(ent.tier).toBe('free');
+  });
+
+  it('does not persist pro for a key with sig flipped on the last byte', async () => {
+    const key = await mintKey(kp, {
+      subjectId: 'flip-last',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+    const [payloadB64u, sigB64u] = key.split('.');
+    const sigBytes = Buffer.from(sigB64u, 'base64url');
+    sigBytes[63] ^= 0x01;
+    const badKey = `${payloadB64u}.${sigBytes.toString('base64url')}`;
+
+    try {
+      await activateLicense(badKey);
+    } catch {
+      // ok
+    }
+
+    expect((await getEntitlement()).tier).toBe('free');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -285,16 +373,11 @@ describe('tampered cached entitlement', () => {
     const ent = await getEntitlement();
 
     // If the service re-verifies (no backing key in storage) it must return free.
-    // If the service trusts cached values, this test will fail — which is correct:
-    // a tampered cache must NOT grant pro without a valid signed key.
     expect(ent.tier).toBe('free');
   });
 
   it('does not grant pro when the stored license key is absent but tier is pro', async () => {
-    // Store a pro tier with no signed key — service must refuse.
     control.seedStorage({
-      // Some services store {tier:'pro'} without the key; others store the key separately.
-      // Either way, the signed key must be present and valid.
       entitlement: { subjectId: 'no-key-user', tier: 'pro', validUntil: undefined },
       licenseKey: null,
     });
@@ -304,7 +387,6 @@ describe('tampered cached entitlement', () => {
   });
 
   it('grants pro when both the entitlement and valid backing key are stored', async () => {
-    // First activate properly, then call getEntitlement in a fresh read.
     const key = await mintKey(kp, {
       subjectId: 'legit',
       tier: 'pro',
@@ -312,10 +394,48 @@ describe('tampered cached entitlement', () => {
     });
     await activateLicense(key);
 
-    // getEntitlement re-reads from storage — it should still return pro.
     const ent = await getEntitlement();
     expect(ent.tier).toBe('pro');
     expect(ent.subjectId).toBe('legit');
+  });
+
+  it('does not grant pro when licenseKey in storage is an empty string', async () => {
+    control.seedStorage({ licenseKey: '' });
+    const ent = await getEntitlement();
+    expect(ent.tier).toBe('free');
+  });
+
+  it('does not grant pro when stored licenseKey was signed by a now-rotated public key', async () => {
+    // Activate with kp, then rotate to kp2 — the stored key is now invalid
+    const key = await mintKey(kp, {
+      subjectId: 'pre-rotation',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await activateLicense(key);
+
+    // Rotate public key — old key is now invalid
+    const kp2 = await generateKeyPair();
+    setLicensePublicKey(kp2.publicKeyBase64);
+
+    // Re-read — must return free since the stored key no longer verifies
+    const ent = await getEntitlement();
+    expect(ent.tier).toBe('free');
+  });
+
+  it('does not grant pro when the stored licenseKey is an expired key seeded directly', async () => {
+    // Seed an already-expired key directly (bypassing activateLicense which would reject it)
+    const expiredKey = await mintKey(kp, {
+      subjectId: 'was-valid',
+      tier: 'pro',
+      issuedAt: '2020-01-01T00:00:00.000Z',
+      validUntil: '2021-01-01T00:00:00.000Z',
+    });
+    control.seedStorage({ licenseKey: expiredKey });
+
+    // getEntitlement must re-verify on read and return free
+    const ent = await getEntitlement();
+    expect(ent.tier).toBe('free');
   });
 });
 
@@ -343,7 +463,19 @@ describe('hasPro', () => {
     control.seedStorage({
       entitlement: { subjectId: 'tamper', tier: 'pro' },
     });
-    // hasPro must not return true if getEntitlement re-verifies and rejects.
+    expect(await hasPro()).toBe(false);
+  });
+
+  it('returns false after the licenseKey in storage has been cleared', async () => {
+    const key = await mintKey(kp, {
+      subjectId: 'clear-test',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await activateLicense(key);
+    expect(await hasPro()).toBe(true);
+
+    await chrome.storage.local.clear();
     expect(await hasPro()).toBe(false);
   });
 });
@@ -363,6 +495,19 @@ describe('isPaidTier — pure predicate (CONTRACTS §8: pro|team → true)', () 
 
   it('isPaidTier("free") === false', () => {
     expect(isPaidTier('free')).toBe(false);
+  });
+
+  it('isPaidTier is synchronous (not a Promise)', () => {
+    // Kills mutation: make isPaidTier always return true
+    const result = isPaidTier('free');
+    expect(result).toBe(false);
+    expect(result).not.toBeInstanceOf(Promise);
+  });
+
+  it('isPaidTier("pro") and isPaidTier("team") are BOTH true — not just one', () => {
+    // Kills mutation: only pro→true, team→false (or vice versa)
+    expect(isPaidTier('pro')).toBe(true);
+    expect(isPaidTier('team')).toBe(true);
   });
 });
 
@@ -397,8 +542,19 @@ describe('getEntitlement — malformed stored licenseKey', () => {
 
   it('does not throw for any malformed stored key — always returns free gracefully', async () => {
     control.seedStorage({ licenseKey: undefined });
-    // Must not throw
     await expect(getEntitlement()).resolves.toMatchObject({ tier: 'free' });
+  });
+
+  it('returns free when stored licenseKey is a boolean true', async () => {
+    control.seedStorage({ licenseKey: true });
+    const ent = await getEntitlement();
+    expect(ent.tier).toBe('free');
+  });
+
+  it('returns free when stored licenseKey is an array', async () => {
+    control.seedStorage({ licenseKey: ['key1', 'key2'] });
+    const ent = await getEntitlement();
+    expect(ent.tier).toBe('free');
   });
 });
 
@@ -408,7 +564,6 @@ describe('getEntitlement — malformed stored licenseKey', () => {
 
 describe('startCheckout', () => {
   it('returns an object with a checkoutUrl string', async () => {
-    // Stub the global fetch that startCheckout calls to hit the Cloudflare Worker.
     const originalFetch = globalThis.fetch;
     const fakeCheckoutUrl = 'https://checkout.stripe.com/pay/cs_test_abc123';
     let capturedUrl: string | undefined;
@@ -431,7 +586,6 @@ describe('startCheckout', () => {
       globalThis.fetch = originalFetch;
     }
 
-    // The fetch must have been called with the worker /checkout URL
     expect(capturedUrl).toBeDefined();
     expect(capturedUrl).toMatch(/\/checkout/);
   });
@@ -456,7 +610,6 @@ describe('startCheckout', () => {
       globalThis.fetch = originalFetch;
     }
 
-    // Must POST to a URL containing /checkout
     expect(capturedMethod).toBe('POST');
     expect(capturedUrl).toMatch(/\/checkout/);
   });
@@ -475,5 +628,71 @@ describe('startCheckout', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('returns the checkoutUrl value exactly as received from worker', async () => {
+    const originalFetch = globalThis.fetch;
+    const expectedUrl = 'https://checkout.stripe.com/pay/cs_live_exact_match';
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ checkoutUrl: expectedUrl }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    try {
+      const result = await startCheckout();
+      expect(result.checkoutUrl).toBe(expectedUrl);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('rejects for a 400 error (kills "accept all responses" mutation)', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: 'bad_request' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    try {
+      await expect(startCheckout()).rejects.toThrow();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// ADVERSARIAL: getEntitlement return value shape
+// ---------------------------------------------------------------------------
+
+describe('getEntitlement — return value shape', () => {
+  it('the returned entitlement does not expose the raw licenseKey string', async () => {
+    const key = await mintKey(kp, {
+      subjectId: 'shape-test',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await activateLicense(key);
+
+    const ent = await getEntitlement();
+    const entAsRecord = ent as Record<string, unknown>;
+    expect(entAsRecord['licenseKey']).toBeUndefined();
+    expect(entAsRecord['key']).toBeUndefined();
+    expect(entAsRecord['rawKey']).toBeUndefined();
+  });
+
+  it('the returned entitlement has exactly the Entitlement shape (string subjectId, valid tier)', async () => {
+    const key = await mintKey(kp, {
+      subjectId: 'shape-exact',
+      tier: 'pro',
+      issuedAt: '2026-01-01T00:00:00.000Z',
+    });
+    await activateLicense(key);
+
+    const ent = await getEntitlement();
+    expect(typeof ent.subjectId).toBe('string');
+    expect(['free', 'pro', 'team']).toContain(ent.tier);
   });
 });

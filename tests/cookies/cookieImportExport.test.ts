@@ -715,3 +715,139 @@ describe('importCookies — field normalization', () => {
     expect(typeof result[0]!.value).toBe('string');
   });
 });
+
+// ---------------------------------------------------------------------------
+// exportCookies — locked field never exported (even when true)
+// ---------------------------------------------------------------------------
+
+describe('exportCookies — locked field excluded', () => {
+  it('does NOT export locked:true on a locked cookie', () => {
+    const cookie = makeCookie({ locked: true });
+    const result = JSON.parse(exportCookies([cookie]));
+    expect(result[0].locked).toBeUndefined();
+  });
+
+  it('does NOT export locked:false either (always absent)', () => {
+    const cookie = makeCookie({ locked: false });
+    const result = JSON.parse(exportCookies([cookie]));
+    expect(result[0].locked).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// detectFormat — edge: storeId distinguishes sessionist vs cookie-editor
+// ---------------------------------------------------------------------------
+
+describe('detectFormat — additional format signals', () => {
+  it('returns sessionist for array with storeId field (no id, no session:true)', () => {
+    const json = JSON.stringify([
+      {
+        name: 'c',
+        value: 'v',
+        domain: 'x.com',
+        path: '/',
+        secure: false,
+        httpOnly: false,
+        sameSite: 'lax',
+        storeId: '0',
+      },
+    ]);
+    const fmt = detectFormat(json);
+    expect(fmt).toBe('sessionist');
+  });
+
+  it('returns cookie-editor for array without storeId, with session:false', () => {
+    // Cookie-Editor typically has no storeId and has session:false
+    const json = JSON.stringify([
+      {
+        name: 'token',
+        value: 'xyz789',
+        domain: 'example.com',
+        path: '/api',
+        secure: true,
+        httpOnly: false,
+        expirationDate: 4102444800,
+        sameSite: 'lax',
+        session: false,
+      },
+    ]);
+    const fmt = detectFormat(json);
+    expect(fmt).toBe('cookie-editor');
+  });
+
+  it('returns editthiscookie for an array with numeric id (even if other fields look like sessionist)', () => {
+    const json = JSON.stringify([
+      {
+        id: 99,
+        name: 'c',
+        value: 'v',
+        domain: 'x.com',
+        path: '/',
+        secure: false,
+        httpOnly: false,
+        sameSite: 'lax',
+        storeId: '0',
+        session: true,
+      },
+    ]);
+    const fmt = detectFormat(json);
+    expect(fmt).toBe('editthiscookie');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// importCookies — duplicate cookies in same import batch
+// ---------------------------------------------------------------------------
+
+describe('importCookies — duplicate cookies in same batch', () => {
+  it('imports all records including duplicates (no deduplication during import)', () => {
+    // importCookies is a pure parser; deduplication is chrome.cookies.set's job
+    const json = JSON.stringify([
+      { name: 'dup', value: 'a', domain: 'x.com' },
+      { name: 'dup', value: 'b', domain: 'x.com' },
+    ]);
+    const result = importCookies(json);
+    expect(result).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// importCookies — unicode values are preserved
+// ---------------------------------------------------------------------------
+
+describe('importCookies — unicode and long values', () => {
+  it('preserves unicode values in import', () => {
+    const unicodeVal = '日本語テスト 🍪';
+    const json = JSON.stringify([{ name: 'u', value: unicodeVal, domain: 'x.com' }]);
+    const result = importCookies(json);
+    expect(result[0]!.value).toBe(unicodeVal);
+  });
+
+  it('preserves very long values (>4000 chars) in import', () => {
+    const longVal = 'x'.repeat(4001);
+    const json = JSON.stringify([{ name: 'big', value: longVal, domain: 'x.com' }]);
+    const result = importCookies(json);
+    expect(result[0]!.value).toBe(longVal);
+    expect(result[0]!.value.length).toBe(4001);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// exportCookies + importCookies round-trip — unicode and long values
+// ---------------------------------------------------------------------------
+
+describe('round-trip — unicode and long values', () => {
+  it('round-trips unicode cookie values without corruption', () => {
+    const unicodeVal = 'テスト 🔐 אבג';
+    const cookies = [makeCookie({ value: unicodeVal })];
+    const imported = importCookies(exportCookies(cookies));
+    expect(imported[0]!.value).toBe(unicodeVal);
+  });
+
+  it('round-trips very long cookie names', () => {
+    const longName = 'n'.repeat(500);
+    const cookies = [makeCookie({ name: longName })];
+    const imported = importCookies(exportCookies(cookies));
+    expect(imported[0]!.name).toBe(longName);
+  });
+});

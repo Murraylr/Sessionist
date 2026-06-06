@@ -11,7 +11,7 @@
  * Never assert that a function throws NotImplementedError.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { control } from '../harness/fakeChrome';
 import { makeCookie } from '../harness/factories';
 import {
@@ -596,5 +596,164 @@ describe('deleteCookie — storeId scoping', () => {
     const remaining = control.getCookies();
     expect(remaining.some((c) => c.name === 'tok' && c.storeId === 'store-2')).toBe(true);
     expect(remaining.some((c) => c.name === 'tok' && c.storeId === 'store-1')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// isLocked domain-specificity — kills the "name-only" lock-check mutation
+// ---------------------------------------------------------------------------
+
+describe('locked flag is domain-specific (not name-only)', () => {
+  it('does NOT prevent deletion of same-name cookie on a different domain (lock is domain-scoped)', async () => {
+    // Lock a cookie named "session" on example.com
+    // There is also a cookie named "session" on other.com — it must NOT be protected.
+    control.seedCookies([
+      { name: 'session', domain: 'example.com', path: '/' },
+      { name: 'session', domain: 'other.com', path: '/' },
+    ]);
+    control.seedStorage({
+      lockedCookies: [{ name: 'session', domain: 'example.com', path: '/' }],
+    });
+    // Delete the other.com cookie — it is NOT locked
+    await deleteCookie({ name: 'session', domain: 'other.com', path: '/' });
+    const remaining = control.getCookies();
+    // other.com cookie must be gone (not protected by the example.com lock)
+    expect(remaining.some((c) => c.name === 'session' && c.domain === 'other.com')).toBe(false);
+    // example.com cookie must still be protected
+    expect(remaining.some((c) => c.name === 'session' && c.domain === 'example.com')).toBe(true);
+  });
+
+  it('does NOT prevent deletion of same-name cookie on a different path (lock is path-scoped)', async () => {
+    // Lock a cookie named "tok" on example.com at path /admin only
+    control.seedCookies([
+      { name: 'tok', domain: 'example.com', path: '/admin' },
+      { name: 'tok', domain: 'example.com', path: '/public' },
+    ]);
+    control.seedStorage({
+      lockedCookies: [{ name: 'tok', domain: 'example.com', path: '/admin' }],
+    });
+    // Delete the /public cookie — it is NOT locked
+    await deleteCookie({ name: 'tok', domain: 'example.com', path: '/public' });
+    const remaining = control.getCookies();
+    // /public must be deleted
+    expect(remaining.some((c) => c.path === '/public')).toBe(false);
+    // /admin must survive
+    expect(remaining.some((c) => c.path === '/admin')).toBe(true);
+  });
+
+  it('listCookies sets locked only on the exact (name+domain+path) match', async () => {
+    control.seedCookies([
+      { name: 'tok', domain: 'example.com', path: '/admin' },
+      { name: 'tok', domain: 'example.com', path: '/public' },
+      { name: 'tok', domain: 'other.com', path: '/admin' },
+    ]);
+    control.seedStorage({
+      lockedCookies: [{ name: 'tok', domain: 'example.com', path: '/admin' }],
+    });
+    const result = await listCookies('https://example.com');
+    const byPath = Object.fromEntries(result.map((c) => [c.path, c]));
+    // Only the /admin cookie on example.com is locked
+    expect(byPath['/admin']?.locked).toBe(true);
+    expect(byPath['/public']?.locked).toBeFalsy();
+  });
+
+  it('deleteAllForSite respects lock by domain — same-name cookies on other domains are deleted', async () => {
+    // "sess" locked on example.com; another domain has a cookie named "sess" too
+    control.seedCookies([
+      { name: 'sess', domain: 'example.com', path: '/' },
+      { name: 'other', domain: 'example.com', path: '/' },
+    ]);
+    control.seedStorage({
+      lockedCookies: [{ name: 'sess', domain: 'example.com', path: '/' }],
+    });
+    const count = await deleteAllForSite('https://example.com');
+    // Only 'other' is deleted; 'sess' is locked
+    expect(count).toBe(1);
+    const remaining = control.getCookies();
+    expect(remaining.some((c) => c.name === 'sess')).toBe(true);
+    expect(remaining.some((c) => c.name === 'other')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// setCookie — partitionKey NOT forwarded when absent (contrast test)
+// ---------------------------------------------------------------------------
+
+describe('setCookie — explicit field forwarding edge cases', () => {
+  it('does NOT forward expirationDate when absent (session cookie)', async () => {
+    const { expirationDate: _e, ...rest } = makeCookie({ name: 'sc', domain: 'example.com' });
+    const sessionCookie: CookieRecord = { ...rest, session: true };
+    await setCookie(sessionCookie);
+    const call = (chrome.cookies.set as ReturnType<typeof vi.fn>).mock.calls[0]![0] as Record<
+      string,
+      unknown
+    >;
+    expect(call['expirationDate']).toBeUndefined();
+  });
+
+  it('forwards expirationDate when present (persistent cookie)', async () => {
+    const expiry = 4102444800;
+    const cookie = makeCookie({ name: 'pc', domain: 'example.com', expirationDate: expiry });
+    await setCookie(cookie);
+    expect(chrome.cookies.set).toHaveBeenCalledWith(
+      expect.objectContaining({ expirationDate: expiry }),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// listCookies — cookie with empty value
+// ---------------------------------------------------------------------------
+
+describe('listCookies — edge cases', () => {
+  it('maps a cookie with an empty string value correctly', async () => {
+    control.seedCookies([{ name: 'empty', domain: 'example.com', value: '' }]);
+    const result = await listCookies('https://example.com');
+    expect(result[0]!.value).toBe('');
+    expect(typeof result[0]!.value).toBe('string');
+  });
+
+  it('includes partitioned cookies in results', async () => {
+    control.seedCookies([
+      { name: 'part', domain: 'example.com', partitionKey: { topLevelSite: 'https://top.com' } },
+      { name: 'nopart', domain: 'example.com' },
+    ]);
+    const result = await listCookies('https://example.com');
+    const names = result.map((c) => c.name);
+    expect(names).toContain('part');
+    expect(names).toContain('nopart');
+  });
+
+  it('maps sameSite "no_restriction" correctly', async () => {
+    control.seedCookies([{ name: 'c', domain: 'example.com', sameSite: 'no_restriction' }]);
+    const result = await listCookies('https://example.com');
+    expect(result[0]!.sameSite).toBe('no_restriction');
+  });
+
+  it('maps sameSite "strict" correctly', async () => {
+    control.seedCookies([{ name: 'c', domain: 'example.com', sameSite: 'strict' }]);
+    const result = await listCookies('https://example.com');
+    expect(result[0]!.sameSite).toBe('strict');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// deleteAllForSite — partitioned cookies are deleted
+// ---------------------------------------------------------------------------
+
+describe('deleteAllForSite — partitioned cookies', () => {
+  it('deletes partitioned cookies for the site (not just unpartitioned)', async () => {
+    control.seedCookies([
+      { name: 'a', domain: 'example.com', path: '/' },
+      {
+        name: 'b',
+        domain: 'example.com',
+        path: '/',
+        partitionKey: { topLevelSite: 'https://top.com' },
+      },
+    ]);
+    const count = await deleteAllForSite('https://example.com');
+    expect(count).toBe(2);
+    expect(control.getCookies().filter((c) => c.domain === 'example.com')).toHaveLength(0);
   });
 });

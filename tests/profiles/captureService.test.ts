@@ -3,10 +3,14 @@
  * CONTRACTS §3). All tests start failing (NotImplementedError) and must pass
  * only after a correct implementation.
  *
+ * SEAM NOTE: fakeChrome always has 'activeTab' in installPermissions, so a
+ * missing grantedOrigin alone does NOT cause executeScript to throw. Use
+ * control.setFailure({ executeScript: true }) to inject an executeScript failure.
+ *
  * Golden rule: never assert NotImplementedError is thrown.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { control } from '../harness/fakeChrome';
 import { captureProfile, resolveDomainScope } from '@/services/profiles/captureService';
 
@@ -19,6 +23,10 @@ function makeTab(url: string, ls: Record<string, string> = {}, ss: Record<string
   control.grantOrigin(new URL(url).origin + '/*');
   return control.addTab({ url, localStorage: ls, sessionStorage: ss });
 }
+
+beforeEach(() => {
+  control.reset();
+});
 
 // ---------------------------------------------------------------------------
 // resolveDomainScope
@@ -230,11 +238,17 @@ describe('captureProfile — web storage capture (CONTRACTS §3)', () => {
     expect(p.sessionStorage).toEqual({});
   });
 
-  it('requires host permission for executeScript — capture without grant throws', async () => {
-    // Do NOT grant the origin. The fake scripting API will throw a permission error.
-    control.addTab({ url: 'https://no-permission.com/', id: 99 });
-    // captureProfile must propagate the permission error rather than silently skipping.
-    await expect(captureProfile({ name: 'no-perm', tabId: 99 })).rejects.toThrow();
+  it('propagates executeScript failure — throws when scripting fails', async () => {
+    /**
+     * SEAM NOTE: fakeChrome always has 'activeTab' in installPermissions, so a
+     * missing grantedOrigin alone does not cause executeScript to throw. Using
+     * control.setFailure({ executeScript: true }) injects a real API error, which
+     * kills mutations that silently swallow captureWebStorage errors.
+     */
+    const tab = makeTab('https://example.com/');
+    control.setFailure({ executeScript: true });
+    await expect(captureProfile({ name: 'exec-fail', tabId: tab.id })).rejects.toThrow();
+    control.setFailure({ executeScript: false });
   });
 });
 
@@ -286,5 +300,157 @@ describe('captureProfile — non-active origin web storage disclosure (CONTRACTS
       p.unsupportedStores?.some((n) => n.reason.toLowerCase().includes('auth.example.com')) ||
       p.unsupportedStores?.some((n) => n.store === 'localStorage' || n.store === 'sessionStorage');
     expect(hasDisclosure).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// MUTATION SWEEP: captureProfile edge cases and argument verification
+// ---------------------------------------------------------------------------
+
+describe('captureProfile — mutation sweep: id uniqueness and field correctness', () => {
+  it('id is a non-empty string (not null, not 0, not "")', async () => {
+    const tab = makeTab('https://example.com/');
+    const p = await captureProfile({ name: 'id-check', tabId: tab.id });
+    expect(p.id).toBeTruthy();
+    expect(typeof p.id).toBe('string');
+  });
+
+  it('name is exactly the passed string (not a default or trimmed version)', async () => {
+    const tab = makeTab('https://example.com/');
+    const p = await captureProfile({ name: '  admin / staging  ', tabId: tab.id });
+    // The implementation must pass through the name exactly as given.
+    expect(p.name).toBe('  admin / staging  ');
+  });
+
+  it('sizeBytes reflects cookie content: profile with cookies has larger sizeBytes than without', async () => {
+    const tabEmpty = makeTab('https://example.com/');
+    const pEmpty = await captureProfile({ name: 'empty', tabId: tabEmpty.id });
+
+    control.reset();
+    // Seed many large cookies.
+    control.seedCookies(
+      Array.from({ length: 10 }, (_, i) => ({
+        name: `cookie_${i}`,
+        value: 'x'.repeat(100),
+        domain: 'example.com',
+      })),
+    );
+    const tabFull = makeTab('https://example.com/');
+    const pFull = await captureProfile({ name: 'full', tabId: tabFull.id });
+
+    expect(pFull.sizeBytes).toBeGreaterThan(pEmpty.sizeBytes);
+  });
+
+  it('origin is always the scheme+host without path (not full URL with path)', async () => {
+    const tab = makeTab('https://example.com/some/deep/path?query=1');
+    const p = await captureProfile({ name: 'path-origin', tabId: tab.id });
+    expect(p.origin).toBe('https://example.com');
+    expect(p.origin).not.toContain('/some');
+    expect(p.origin).not.toContain('?');
+  });
+
+  it('domainScope has no duplicates even with a repeated extraOrigin', async () => {
+    const tab = makeTab('https://example.com/');
+    const p = await captureProfile({
+      name: 'dedup',
+      tabId: tab.id,
+      extraOrigins: ['https://example.com', 'https://other.com'],
+    });
+    const uniqueScope = [...new Set(p.domainScope)];
+    expect(p.domainScope).toHaveLength(uniqueScope.length);
+  });
+
+  it('createdAt and updatedAt are recent (within 5 seconds of now)', async () => {
+    const before = Date.now();
+    const tab = makeTab('https://example.com/');
+    const p = await captureProfile({ name: 'ts-recent', tabId: tab.id });
+    const after = Date.now();
+    const created = new Date(p.createdAt).getTime();
+    expect(created).toBeGreaterThanOrEqual(before);
+    expect(created).toBeLessThanOrEqual(after + 100);
+  });
+
+  it('localStorage does not contain sessionStorage keys and vice versa', async () => {
+    const tab = makeTab('https://example.com/', { ls_only: 'ls_v' }, { ss_only: 'ss_v' });
+    const p = await captureProfile({ name: 'no-mix', tabId: tab.id });
+    expect('ss_only' in p.localStorage).toBe(false);
+    expect('ls_only' in p.sessionStorage).toBe(false);
+  });
+
+  it('cookie count matches exactly the cookies seeded for the domain', async () => {
+    control.seedCookies([
+      { name: 'c1', value: 'v1', domain: 'count.com' },
+      { name: 'c2', value: 'v2', domain: 'count.com' },
+      { name: 'c3', value: 'v3', domain: 'count.com' },
+      { name: 'other', value: 'v', domain: 'other.com' },
+    ]);
+    const tab = makeTab('https://count.com/');
+    const p = await captureProfile({ name: 'count', tabId: tab.id });
+    expect(p.cookies).toHaveLength(3);
+    const names = p.cookies.map((c) => c.name);
+    expect(names).toContain('c1');
+    expect(names).toContain('c2');
+    expect(names).toContain('c3');
+    expect(names).not.toContain('other');
+  });
+
+  it('unsupportedStores is always an array (never undefined) on a successful capture', async () => {
+    const tab = makeTab('https://example.com/');
+    const p = await captureProfile({ name: 'stores-check', tabId: tab.id });
+    expect(Array.isArray(p.unsupportedStores)).toBe(true);
+  });
+
+  it('capture with empty extraOrigins is equivalent to no extraOrigins', async () => {
+    control.seedCookies([{ name: 'sess', value: 'v', domain: 'example.com' }]);
+    const tab = makeTab('https://example.com/', { ls: 'v' });
+    const p1 = await captureProfile({ name: 'no-extras', tabId: tab.id });
+
+    control.reset();
+    control.seedCookies([{ name: 'sess', value: 'v', domain: 'example.com' }]);
+    const tab2 = makeTab('https://example.com/', { ls: 'v' });
+    const p2 = await captureProfile({ name: 'empty-extras', tabId: tab2.id, extraOrigins: [] });
+
+    // Both should have same scope size, same cookies, same localStorage.
+    expect(p1.domainScope).toHaveLength(p2.domainScope.length);
+    expect(p1.cookies).toHaveLength(p2.cookies.length);
+    expect(p1.localStorage).toEqual(p2.localStorage);
+  });
+
+  it('captures CHIPS/partitioned cookies (partitionKey preserved)', async () => {
+    control.seedCookies([
+      {
+        name: 'partitioned_sess',
+        value: 'p_val',
+        domain: 'example.com',
+        partitionKey: { topLevelSite: 'https://top-site.com' },
+      },
+    ]);
+    const tab = makeTab('https://example.com/');
+    const p = await captureProfile({ name: 'chips', tabId: tab.id });
+    const pc = p.cookies.find((c) => c.name === 'partitioned_sess');
+    expect(pc).toBeDefined();
+    // partitionKey must be preserved (not dropped).
+    expect(pc!.partitionKey).toBeDefined();
+  });
+
+  it('two cookies with same name but different partitionKey are both captured', async () => {
+    control.seedCookies([
+      {
+        name: 'sess',
+        value: 'val_p1',
+        domain: 'example.com',
+        partitionKey: { topLevelSite: 'https://site-a.com' },
+      },
+      {
+        name: 'sess',
+        value: 'val_p2',
+        domain: 'example.com',
+        partitionKey: { topLevelSite: 'https://site-b.com' },
+      },
+    ]);
+    const tab = makeTab('https://example.com/');
+    const p = await captureProfile({ name: 'chips-multi', tabId: tab.id });
+    const sessCookies = p.cookies.filter((c) => c.name === 'sess');
+    expect(sessCookies.length).toBe(2);
   });
 });

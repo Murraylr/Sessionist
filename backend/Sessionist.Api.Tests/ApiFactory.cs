@@ -7,11 +7,11 @@ namespace Sessionist.Api.Tests;
 
 /// <summary>
 /// Spins up the real ASP.NET Core pipeline in-memory.
-/// All tests share a single factory instance via IClassFixture.
+/// Tests that exercise auth use per-test clients with real JWT headers via JwtHelper.
 /// </summary>
 public sealed class ApiFactory : WebApplicationFactory<Program>
 {
-    // No custom configuration needed for the stub phase.
-    // Customise here (e.g. swap DB, inject test JWT signing key) once the
-    // real implementation arrives.
+    // The JWT signing constants are in sync with JwtHelper.cs and Program.cs.
+    // No WebApplicationFactory overrides needed: the API is configured at startup
+    // using the same constants that JwtHelper uses to produce tokens.
 }

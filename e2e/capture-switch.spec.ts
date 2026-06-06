@@ -60,7 +60,7 @@ test.describe('Capture & switch — identity A → B → A (§9.2 / §10 flow 3)
       }
     };
 
-    await panel.getByRole('button', { name: /capture session/i }).click();
+    await panel.getByRole('button', { name: /capture current|capture session/i }).click();
     await grantIfNeeded();
 
     const profileNameInput = panel.getByRole('textbox', { name: /profile name/i });
@@ -74,7 +74,7 @@ test.describe('Capture & switch — identity A → B → A (§9.2 / §10 flow 3)
     await loginAsCookieUser(demoPage, demoOrigin, 'bob');
     await expect(demoPage.getByTestId('username')).toHaveText('bob');
 
-    await panel.getByRole('button', { name: /capture session/i }).click();
+    await panel.getByRole('button', { name: /capture current|capture session/i }).click();
     await profileNameInput.fill('Bob');
     await panel.getByRole('button', { name: /save|confirm/i }).click();
 
@@ -106,7 +106,7 @@ test.describe('Capture & switch — identity A → B → A (§9.2 / §10 flow 3)
     const panel = await openSidePanel(demoPage);
 
     // Capture Alice.
-    await panel.getByRole('button', { name: /capture session/i }).click();
+    await panel.getByRole('button', { name: /capture current|capture session/i }).click();
     const grantBtn = panel.getByRole('button', { name: /grant|allow/i });
     if (await grantBtn.isVisible({ timeout: 3_000 }).catch(() => false)) await grantBtn.click();
 
@@ -115,7 +115,7 @@ test.describe('Capture & switch — identity A → B → A (§9.2 / §10 flow 3)
 
     // Capture Bob.
     await loginAsCookieUser(demoPage, demoOrigin, 'bob');
-    await panel.getByRole('button', { name: /capture session/i }).click();
+    await panel.getByRole('button', { name: /capture current|capture session/i }).click();
     await panel.getByRole('textbox', { name: /profile name/i }).fill('Bob');
     await panel.getByRole('button', { name: /save|confirm/i }).click();
 
@@ -142,7 +142,7 @@ test.describe('Capture & switch — identity A → B → A (§9.2 / §10 flow 3)
     const panel = await openSidePanel(demoPage);
 
     // Quick capture → switch cycle.
-    await panel.getByRole('button', { name: /capture session/i }).click();
+    await panel.getByRole('button', { name: /capture current|capture session/i }).click();
     const grantBtn = panel.getByRole('button', { name: /grant|allow/i });
     if (await grantBtn.isVisible({ timeout: 3_000 }).catch(() => false)) await grantBtn.click();
 
@@ -150,7 +150,7 @@ test.describe('Capture & switch — identity A → B → A (§9.2 / §10 flow 3)
     await panel.getByRole('button', { name: /save|confirm/i }).click();
 
     await loginAsCookieUser(demoPage, demoOrigin, 'bob');
-    await panel.getByRole('button', { name: /capture session/i }).click();
+    await panel.getByRole('button', { name: /capture current|capture session/i }).click();
     await panel.getByRole('textbox', { name: /profile name/i }).fill('Bob');
     await panel.getByRole('button', { name: /save|confirm/i }).click();
 
@@ -181,7 +181,7 @@ test.describe('Capture & switch — identity A → B → A (§9.2 / §10 flow 3)
 
     const panel = await openSidePanel(demoPage);
 
-    await panel.getByRole('button', { name: /capture session/i }).click();
+    await panel.getByRole('button', { name: /capture current|capture session/i }).click();
     const grantBtn = panel.getByRole('button', { name: /grant|allow/i });
     if (await grantBtn.isVisible({ timeout: 3_000 }).catch(() => false)) await grantBtn.click();
 
@@ -201,5 +201,66 @@ test.describe('Capture & switch — identity A → B → A (§9.2 / §10 flow 3)
     // localStorage result must be shown (even if it says "not captured").
     const localStorageResult = switchResult.getByText(/localStorage|local storage/i);
     await expect(localStorageResult).toBeVisible();
+  });
+
+  test('recovery snapshot can be restored to undo a switch', async ({
+    context,
+    openSidePanel,
+    demoOrigin,
+  }) => {
+    // PRD §9.2 step 2 + §8 principle 5: "Safety before cleverness. Snapshot
+    // before destructive changes. Make recovery obvious."
+    // After a switch, the pre-switch snapshot must be restorable.
+    const demoPage = await context.newPage();
+
+    await loginAsCookieUser(demoPage, demoOrigin, 'alice');
+    await expect(demoPage.getByTestId('username')).toHaveText('alice');
+
+    const panel = await openSidePanel(demoPage);
+
+    // Grant if needed.
+    const grantIfNeeded = async () => {
+      const grantBtn = panel.getByRole('button', { name: /grant|allow/i });
+      if (await grantBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
+        await grantBtn.click();
+      }
+    };
+
+    // Capture Alice.
+    await panel.getByRole('button', { name: /capture current|capture session/i }).click();
+    await grantIfNeeded();
+    await panel.getByRole('textbox', { name: /profile name/i }).fill('Alice-recover');
+    await panel.getByRole('button', { name: /save|confirm/i }).click();
+    await expect(panel.getByText('Alice-recover')).toBeVisible({ timeout: 10_000 });
+
+    // Log in as Bob, capture Bob.
+    await loginAsCookieUser(demoPage, demoOrigin, 'bob');
+    await expect(demoPage.getByTestId('username')).toHaveText('bob');
+
+    await panel.getByRole('button', { name: /capture current|capture session/i }).click();
+    await panel.getByRole('textbox', { name: /profile name/i }).fill('Bob-recover');
+    await panel.getByRole('button', { name: /save|confirm/i }).click();
+    await expect(panel.getByText('Bob-recover')).toBeVisible({ timeout: 10_000 });
+
+    // Switch to Alice (creates a pre-switch snapshot of Bob's state).
+    await panel.getByTestId('profile-item').filter({ hasText: 'Alice-recover' }).click();
+    await panel.getByRole('button', { name: /switch|apply/i }).click();
+
+    // Confirm the switch happened — app shows Alice.
+    await demoPage.waitForURL(`${demoOrigin}/cookie-session`);
+    await expect(demoPage.getByTestId('username')).toHaveText('alice', { timeout: 15_000 });
+
+    // A recovery snapshot should be listed.
+    const snapshotList = panel.getByTestId('snapshot-list');
+    await expect(snapshotList).toBeVisible({ timeout: 10_000 });
+
+    // Restore the pre-switch snapshot (Bob's state).
+    const restoreBtn = snapshotList.getByRole('button', { name: /restore/i }).first();
+    await expect(restoreBtn).toBeVisible({ timeout: 5_000 });
+    await restoreBtn.click();
+
+    // After restoring Bob's snapshot, the app should show Bob again.
+    await demoPage.waitForURL(`${demoOrigin}/cookie-session`);
+    await expect(demoPage.getByTestId('username')).toHaveText('bob', { timeout: 15_000 });
   });
 });

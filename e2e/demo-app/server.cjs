@@ -317,6 +317,21 @@ function handleIndexedDB(req, res) {
   res.end(page('(e) IndexedDB-Token App', body));
 }
 
+// ---------------------------------------------------------------------------
+// SSO /sso path: used by multi-domain-sso sso_auth_token cookie (path=/sso)
+// This page is a minimal status page so the /sso path returns 200 not 404.
+// ---------------------------------------------------------------------------
+function handleSSOPath(req, res) {
+  const cookies = parseCookies(req.headers['cookie']);
+  const authToken = cookies['sso_auth_token'] || null;
+  const body = `
+    <div data-testid="auth-status" class="status ${authToken ? '' : 'logged-out'}">
+      ${authToken ? `SSO auth token present: <code data-testid="token">${authToken}</code>` : 'No SSO auth token'}
+    </div>`;
+  res.writeHead(200, { 'Content-Type': 'text/html' });
+  res.end(page('SSO Auth Domain', body));
+}
+
 // JSON status endpoint — returns auth state readable by Playwright assertions
 // without having to parse HTML.
 function handleStatus(req, res) {
@@ -445,8 +460,18 @@ async function router(req, res) {
         return handleCHIPS(req, res);
       case '/indexeddb-token':
         return handleIndexedDB(req, res);
+      case '/sso':
+        // SSO second-domain path — hosts the sso_auth_token cookie (path=/sso).
+        return handleSSOPath(req, res);
       case '/status':
         return handleStatus(req, res);
+      case '/login':
+        // GET /login?variant=<v>&user=<u> — convenience redirect for Playwright
+        // (avoids needing to send a POST; tests can use page.goto).
+        return handleLogin(req, res, parsed);
+      case '/logout':
+        // GET /logout?variant=<v> — convenience redirect (mirrors POST /logout).
+        return handleLogout(req, res, parsed);
       default:
         res.writeHead(404, { 'Content-Type': 'text/plain' });
         return res.end('Not found');

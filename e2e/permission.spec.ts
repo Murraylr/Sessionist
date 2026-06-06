@@ -61,7 +61,7 @@ test.describe('Permission UX — per-origin grant flow (§9.6 / §10 flow 2)', (
     const panel = await openSidePanel(demoPage);
 
     // The capture button should be visible.
-    const captureBtn = panel.getByRole('button', { name: /capture session/i });
+    const captureBtn = panel.getByRole('button', { name: /capture current|capture session/i });
     await captureBtn.click();
 
     // Sessionist must show a permission-request UI — either:
@@ -93,7 +93,7 @@ test.describe('Permission UX — per-origin grant flow (§9.6 / §10 flow 2)', (
     const panel = await openSidePanel(demoPage);
 
     // Grant access (simulate the user accepting the permission prompt).
-    const captureBtn = panel.getByRole('button', { name: /capture session/i });
+    const captureBtn = panel.getByRole('button', { name: /capture current|capture session/i });
     await captureBtn.click();
 
     const grantBtn = panel.getByRole('button', { name: /grant|allow/i });
@@ -122,7 +122,7 @@ test.describe('Permission UX — per-origin grant flow (§9.6 / §10 flow 2)', (
     const panel = await openSidePanel(demoPage);
 
     // Grant access.
-    const captureBtn = panel.getByRole('button', { name: /capture session/i });
+    const captureBtn = panel.getByRole('button', { name: /capture current|capture session/i });
     await captureBtn.click();
     const grantBtn = panel.getByRole('button', { name: /grant|allow/i });
     await grantBtn.click();
@@ -150,7 +150,7 @@ test.describe('Permission UX — per-origin grant flow (§9.6 / §10 flow 2)', (
 
     const panel = await openSidePanel(demoPage);
 
-    const captureBtn = panel.getByRole('button', { name: /capture session/i });
+    const captureBtn = panel.getByRole('button', { name: /capture current|capture session/i });
     await captureBtn.click();
 
     // Decline the permission.
@@ -176,7 +176,7 @@ test.describe('Permission UX — per-origin grant flow (§9.6 / §10 flow 2)', (
     const page1 = await context.newPage();
     await page1.goto(`${demoOrigin}/cookie-session`);
     const panel = await openSidePanel(page1);
-    const captureBtn = panel.getByRole('button', { name: /capture session/i });
+    const captureBtn = panel.getByRole('button', { name: /capture current|capture session/i });
     await captureBtn.click();
     await panel.getByRole('button', { name: /grant|allow/i }).click();
 

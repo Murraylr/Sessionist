@@ -294,6 +294,33 @@ describe('router: export/selenium', () => {
     expect(exportSpy).toHaveBeenCalledWith(profile, 'python');
     expect(result).toBe('driver.add_cookie(...)');
   });
+
+  it('forwards lang "js" (not hardcoded to "python") — kills hardcoded-lang mutation', async () => {
+    // Mutation survivor: if lang is hardcoded to 'python', this test fails because
+    // the spy assertion checks for 'js'.
+    const profile = makeProfile({ id: 'p-export-3b' });
+    vi.spyOn(profileRepo, 'getProfile').mockResolvedValue(profile);
+    const exportSpy = vi
+      .spyOn(seleniumExport, 'exportSeleniumSnippet')
+      .mockReturnValue('driver.execute_script(...)');
+
+    await handleRequest({ type: 'export/selenium', profileId: 'p-export-3b', lang: 'js' });
+
+    // Must receive 'js' — a mutation that hardcodes 'python' would call with ('python') and fail.
+    expect(exportSpy).toHaveBeenCalledWith(profile, 'js');
+  });
+
+  it('different lang values produce separate calls with correct lang passed through', async () => {
+    const profile = makeProfile({ id: 'p-export-3c' });
+    vi.spyOn(profileRepo, 'getProfile').mockResolvedValue(profile);
+    const exportSpy = vi.spyOn(seleniumExport, 'exportSeleniumSnippet').mockReturnValue('');
+
+    await handleRequest({ type: 'export/selenium', profileId: 'p-export-3c', lang: 'python' });
+    await handleRequest({ type: 'export/selenium', profileId: 'p-export-3c', lang: 'js' });
+
+    expect(exportSpy).toHaveBeenNthCalledWith(1, profile, 'python');
+    expect(exportSpy).toHaveBeenNthCalledWith(2, profile, 'js');
+  });
 });
 
 describe('router: export/curl', () => {

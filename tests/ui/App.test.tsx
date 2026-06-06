@@ -3,6 +3,9 @@
  *
  * Covers: settings/get on mount, onboarding routing, nav rendering,
  * theme application via useTheme, and ErrorBoundary catch+recovery.
+ *
+ * Mutation-hardened: every branch and condition in App.tsx has at least one
+ * killing test.
  */
 
 import React from 'react';
@@ -14,12 +17,10 @@ import { useStore } from '@/state/store';
 import { control } from '../harness/fakeChrome';
 import { resetStore, makeSettings, mockSendMessage, stubMatchMedia } from './helpers';
 
-// App uses useTheme which calls window.matchMedia — jsdom doesn't provide it.
 beforeAll(() => stubMatchMedia());
 
 beforeEach(() => {
   resetStore();
-  // Always provide a default active tab so the header shows something.
   control.addTab({ url: 'https://example.com/', active: true });
 });
 
@@ -43,6 +44,17 @@ describe('App: routes to onboarding when onboardingComplete is false', () => {
     render(<App surface="sidepanel" />);
     await waitFor(() => expect(useStore.getState().view).toBe('onboarding'));
   });
+
+  // Mutation killer: inverted condition would route when onboardingComplete IS true.
+  it('does NOT route to onboarding when onboardingComplete is true', async () => {
+    mockSendMessage({
+      'settings/get': () => makeSettings({ onboardingComplete: true }),
+      'cookies/list': () => [],
+    });
+    render(<App surface="sidepanel" />);
+    await waitFor(() => expect(useStore.getState().settings).toBeTruthy());
+    expect(useStore.getState().view).not.toBe('onboarding');
+  });
 });
 
 describe('App: stays on default view when onboardingComplete is true', () => {
@@ -52,7 +64,6 @@ describe('App: stays on default view when onboardingComplete is true', () => {
       'cookies/list': () => [],
     });
     render(<App surface="sidepanel" />);
-    // Wait for settings to load.
     await waitFor(() => expect(useStore.getState().settings).toBeTruthy());
     expect(screen.queryByText(/Welcome to Sessionist/i)).not.toBeInTheDocument();
   });
@@ -91,6 +102,29 @@ describe('App: sends settings/get on mount', () => {
     render(<App surface="sidepanel" />);
     await waitFor(() => expect(useStore.getState().settings?.theme).toBe('dark'));
   });
+
+  // Mutation killer: if setSettings were deleted or called with wrong arg, store stays null.
+  it('settings in store is not null after settings/get succeeds', async () => {
+    mockSendMessage({ 'settings/get': () => makeSettings(), 'cookies/list': () => [] });
+    render(<App surface="sidepanel" />);
+    await waitFor(() => expect(useStore.getState().settings).not.toBeNull());
+  });
+
+  // Mutation killer: all settings fields propagated, not just theme.
+  it('stores telemetryOptIn from received settings', async () => {
+    const s = makeSettings({ telemetryOptIn: true });
+    mockSendMessage({ 'settings/get': () => s, 'cookies/list': () => [] });
+    render(<App surface="sidepanel" />);
+    await waitFor(() => expect(useStore.getState().settings?.telemetryOptIn).toBe(true));
+  });
+
+  // Mutation killer: if null-guard `if (!s) return` is removed, a null settings
+  // would still need to not crash.
+  it('does not crash if settings/get returns null envelope', async () => {
+    vi.spyOn(chrome.runtime, 'sendMessage').mockResolvedValue({ ok: false, error: 'no settings' });
+    expect(() => render(<App surface="sidepanel" />)).not.toThrow();
+    await waitFor(() => expect(useStore.getState().settings).toBeNull());
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -107,8 +141,6 @@ describe('App: renders nav', () => {
     await waitFor(() => expect(useStore.getState().settings).toBeTruthy());
     const nav = screen.getByRole('navigation', { name: /Sections/i });
     for (const label of ['Cookies', 'Profiles', 'Export', 'Sites', 'Team', 'Settings']) {
-      // Scope to nav to avoid collisions with view-level buttons.
-      expect(nav.querySelector(`button[aria-current="page"], button`) && nav).toBeTruthy();
       const navBtns = Array.from(nav.querySelectorAll('button')).map((b) => b.textContent?.trim());
       expect(navBtns).toContain(label);
     }
@@ -125,6 +157,38 @@ describe('App: renders nav', () => {
     await waitFor(() => expect(useStore.getState().settings).toBeTruthy());
     const cookiesBtn = screen.getByRole('button', { name: 'Cookies' });
     expect(cookiesBtn).toHaveAttribute('aria-current', 'page');
+  });
+
+  // Mutation killer: aria-current must be "page" not just any value.
+  it('aria-current value is "page" not just any truthy attribute', async () => {
+    render(<App surface="sidepanel" />);
+    await waitFor(() => expect(useStore.getState().settings).toBeTruthy());
+    expect(screen.getByRole('button', { name: 'Cookies' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  // Mutation killer: exactly ONE button has aria-current=page (not all of them).
+  it('only the active nav button has aria-current=page', async () => {
+    render(<App surface="sidepanel" />);
+    await waitFor(() => expect(useStore.getState().settings).toBeTruthy());
+    const nav = screen.getByRole('navigation', { name: /Sections/i });
+    const currentBtns = Array.from(nav.querySelectorAll('button[aria-current="page"]'));
+    expect(currentBtns).toHaveLength(1);
+    expect(currentBtns[0]!.textContent?.trim()).toBe('Cookies');
+  });
+
+  // Mutation killer: non-active buttons must NOT have aria-current attribute.
+  it('non-active nav buttons do not have aria-current', async () => {
+    render(<App surface="sidepanel" />);
+    await waitFor(() => expect(useStore.getState().settings).toBeTruthy());
+    const nav = screen.getByRole('navigation', { name: /Sections/i });
+    for (const label of ['Profiles', 'Export', 'Sites', 'Team', 'Settings']) {
+      // Scope to nav to avoid collisions with identically-named content-area buttons.
+      const navBtn = Array.from(nav.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === label,
+      );
+      expect(navBtn).toBeTruthy();
+      expect(navBtn).not.toHaveAttribute('aria-current');
+    }
   });
 
   it('clicking a nav button changes the view', async () => {
@@ -144,6 +208,44 @@ describe('App: renders nav', () => {
     );
     expect(screen.getByRole('button', { name: 'Cookies' })).not.toHaveAttribute('aria-current');
   });
+
+  // Mutation killer: each nav item routes to its specific view, not a generic fallback.
+  it.each([
+    ['Cookies', 'cookies'],
+    ['Profiles', 'profiles'],
+    ['Sites', 'siteAccess'],
+    ['Team', 'team'],
+  ] as const)('clicking %s nav button sets view=%s in the store', async (label, expectedView) => {
+    const user = userEvent.setup();
+    mockSendMessage({
+      'settings/get': () => makeSettings(),
+      'cookies/list': () => [],
+      'profiles/list': () => [],
+      'snapshots/list': () => [],
+      'permissions/list': () => [],
+    });
+    render(<App surface="sidepanel" />);
+    await waitFor(() => expect(useStore.getState().settings).toBeTruthy());
+    await user.click(screen.getByRole('button', { name: label }));
+    expect(useStore.getState().view).toBe(expectedView);
+  });
+
+  it('clicking Settings routes to settings view', async () => {
+    const user = userEvent.setup();
+    mockSendMessage({
+      'settings/get': () => makeSettings(),
+      'cookies/list': () => [],
+      'entitlement/get': () => ({ subjectId: 'local', tier: 'free' }),
+    });
+    render(<App surface="sidepanel" />);
+    await waitFor(() => expect(useStore.getState().settings).toBeTruthy());
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(useStore.getState().view).toBe('settings');
+    expect(screen.getByRole('button', { name: 'Settings' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -158,12 +260,69 @@ describe('App: header shows active origin', () => {
   });
 
   it('shows "no active site" when there is no active tab', async () => {
-    // Reset tabs so there are none.
     control.reset();
     resetStore();
     mockSendMessage({ 'settings/get': () => makeSettings(), 'cookies/list': () => [] });
     render(<App surface="sidepanel" />);
     await waitFor(() => screen.getByText('no active site'));
+  });
+
+  // Mutation killer: brand must be present (not removed or renamed).
+  it('shows the brand name "Sessionist" in the header', async () => {
+    mockSendMessage({ 'settings/get': () => makeSettings(), 'cookies/list': () => [] });
+    render(<App surface="sidepanel" />);
+    expect(screen.getByText('Sessionist')).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Theme application
+// ---------------------------------------------------------------------------
+
+describe('App: applies theme from settings', () => {
+  it('adds dark class to documentElement when theme is dark', async () => {
+    mockSendMessage({
+      'settings/get': () => makeSettings({ theme: 'dark' }),
+      'cookies/list': () => [],
+    });
+    render(<App surface="sidepanel" />);
+    await waitFor(() => expect(useStore.getState().settings?.theme).toBe('dark'));
+    await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(true));
+  });
+
+  it('removes dark class when theme is light', async () => {
+    document.documentElement.classList.add('dark');
+    mockSendMessage({
+      'settings/get': () => makeSettings({ theme: 'light' }),
+      'cookies/list': () => [],
+    });
+    render(<App surface="sidepanel" />);
+    await waitFor(() => expect(useStore.getState().settings?.theme).toBe('light'));
+    await waitFor(() => expect(document.documentElement.classList.contains('dark')).toBe(false));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CurrentView rendering
+// ---------------------------------------------------------------------------
+
+describe('App: CurrentView renders correct component per view', () => {
+  it('renders CookieEditorView heading when view=cookies', async () => {
+    mockSendMessage({ 'settings/get': () => makeSettings(), 'cookies/list': () => [] });
+    render(<App surface="sidepanel" />);
+    await waitFor(() => expect(useStore.getState().settings).toBeTruthy());
+    expect(screen.getByRole('heading', { name: 'Cookies' })).toBeInTheDocument();
+  });
+
+  // Mutation killer: 'onboarding' case must map to OnboardingView, not null/wrong view.
+  it('renders OnboardingView with both CTAs when view=onboarding', async () => {
+    mockSendMessage({
+      'settings/get': () => makeSettings({ onboardingComplete: false }),
+    });
+    render(<App surface="sidepanel" />);
+    await waitFor(() => screen.getByText(/Welcome to Sessionist/i));
+    expect(screen.getByRole('button', { name: /Import cookies/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Capture this session/i })).toBeInTheDocument();
   });
 });
 
@@ -173,7 +332,6 @@ describe('App: header shows active origin', () => {
 
 describe('App: ErrorBoundary catches a thrown child', () => {
   it('renders fallback when a child throws', async () => {
-    // Suppress React's console error during expected throw.
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     function Bomb() {
@@ -228,7 +386,6 @@ describe('App: ErrorBoundary catches a thrown child', () => {
 
     expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
 
-    // Next render the child will succeed.
     shouldThrow = false;
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: /Try again/i }));
@@ -239,6 +396,61 @@ describe('App: ErrorBoundary catches a thrown child', () => {
       </ErrorBoundary>,
     );
     expect(screen.getByText('recovered')).toBeInTheDocument();
+    consoleSpy.mockRestore();
+  });
+
+  // Mutation killer: exact error message text must be shown.
+  it('shows the exact thrown error message', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { ErrorBoundary } = await import('@/ui/components/ErrorBoundary');
+    function Bomb() {
+      throw new Error('very specific error text');
+    }
+    render(
+      <ErrorBoundary>
+        <Bomb />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText('very specific error text')).toBeInTheDocument();
+    consoleSpy.mockRestore();
+  });
+
+  // Mutation killer: children must render normally before any error.
+  it('renders children normally when no error is thrown', async () => {
+    const { ErrorBoundary } = await import('@/ui/components/ErrorBoundary');
+    render(
+      <ErrorBoundary>
+        <span>safe child</span>
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText('safe child')).toBeInTheDocument();
+    expect(screen.queryByText(/Something went wrong/i)).not.toBeInTheDocument();
+  });
+
+  // Mutation killer: Try again must setState({ error: null }), not a no-op.
+  it('"Try again" resets error state so children can re-render without error', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { ErrorBoundary } = await import('@/ui/components/ErrorBoundary');
+    let fail = true;
+    function ToggleBomb() {
+      if (fail) throw new Error('err');
+      return <p>all good</p>;
+    }
+    const { rerender } = render(
+      <ErrorBoundary>
+        <ToggleBomb />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText(/Something went wrong/i)).toBeInTheDocument();
+    fail = false;
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: /Try again/i }));
+    rerender(
+      <ErrorBoundary>
+        <ToggleBomb />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText('all good')).toBeInTheDocument();
     consoleSpy.mockRestore();
   });
 });

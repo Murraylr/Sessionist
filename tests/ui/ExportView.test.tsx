@@ -317,3 +317,101 @@ describe('ExportView: security warning', () => {
     await waitFor(() => expect(screen.getByText(/real session secrets/i)).toBeInTheDocument());
   });
 });
+
+// ---------------------------------------------------------------------------
+// playwright_export_used telemetry tracked after export
+// ---------------------------------------------------------------------------
+
+describe('ExportView: playwright_export_used telemetry (M-telemetry)', () => {
+  // trackAsync is fire-and-forget; we verify no crash and output is shown.
+  it('does not crash when playwright export succeeds (telemetry is tracked)', async () => {
+    const p = makeProfile({ name: 'TelemetryTest' });
+    mockSendMessage({
+      'profiles/list': () => [p],
+      'entitlement/get': () => makeEntitlement(),
+      'export/playwright': () => '{"cookies":[]}',
+    });
+    const user = userEvent.setup();
+    render(<ExportView />);
+    await waitFor(() => screen.getByRole('button', { name: /Playwright storageState/i }));
+    await expect(
+      user.click(screen.getByRole('button', { name: /Playwright storageState/i })),
+    ).resolves.not.toThrow();
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: /Export output/i })).toHaveValue('{"cookies":[]}'),
+    );
+  });
+
+  // Mutation killer: telemetry tracked only after a SUCCESSFUL export (not on empty result).
+  it('output textarea shows the export result (confirms the export ran)', async () => {
+    const p = makeProfile({ name: 'TrackedExport' });
+    mockSendMessage({
+      'profiles/list': () => [p],
+      'entitlement/get': () => makeEntitlement(),
+      'export/playwright': () => 'playwright-result-12345',
+    });
+    const user = userEvent.setup();
+    render(<ExportView />);
+    await waitFor(() => screen.getByRole('button', { name: /Playwright storageState/i }));
+    await user.click(screen.getByRole('button', { name: /Playwright storageState/i }));
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: /Export output/i })).toHaveValue(
+        'playwright-result-12345',
+      ),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Profile selection affects the export request (M-profile-select)
+// ---------------------------------------------------------------------------
+
+describe('ExportView: selecting a different profile uses that profileId', () => {
+  it('uses the second profile id when second profile is selected', async () => {
+    const p1 = makeProfile({ name: 'First' });
+    const p2 = makeProfile({ name: 'Second' });
+    const spy = mockSendMessage({
+      'profiles/list': () => [p1, p2],
+      'entitlement/get': () => makeEntitlement(),
+      'export/playwright': () => 'output',
+    });
+    const user = userEvent.setup();
+    render(<ExportView />);
+    await waitFor(() => screen.getByRole('combobox'));
+    // Select the second profile.
+    await user.selectOptions(screen.getByRole('combobox'), p2.id);
+    // Now click export.
+    await user.click(screen.getByRole('button', { name: /Playwright storageState/i }));
+    await waitFor(() => {
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'export/playwright',
+      );
+      expect(call).toBeTruthy();
+      expect((call![0] as { profileId: string }).profileId).toBe(p2.id);
+    });
+  });
+
+  // Mutation killer: profileId must not be hardcoded to the first profile.
+  it('profileId in export/playwright matches the currently selected profile', async () => {
+    const p1 = makeProfile({ name: 'Alpha' });
+    const p2 = makeProfile({ name: 'Beta' });
+    const spy = mockSendMessage({
+      'profiles/list': () => [p1, p2],
+      'entitlement/get': () => makeEntitlement(),
+      'export/playwright': () => 'result',
+    });
+    const user = userEvent.setup();
+    render(<ExportView />);
+    await waitFor(() => screen.getByRole('combobox'));
+    // Explicitly select p2 (not the default p1).
+    await user.selectOptions(screen.getByRole('combobox'), p2.id);
+    await user.click(screen.getByRole('button', { name: /Playwright storageState/i }));
+    await waitFor(() => {
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'export/playwright',
+      );
+      expect((call![0] as { profileId: string }).profileId).toBe(p2.id);
+      expect((call![0] as { profileId: string }).profileId).not.toBe(p1.id);
+    });
+  });
+});

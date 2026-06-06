@@ -513,4 +513,161 @@ describe('hasOrigin', () => {
     const result = await hasOrigin('https://other.com');
     expect(result).toBe(false);
   });
+
+  // ---------------------------------------------------------------------------
+  // Killing test: hasOrigin must preserve explicit port in the contains pattern.
+  // A mutant using url.hostname instead of url.host strips the port, causing
+  // hasOrigin('https://example.com:8080') to check the wrong pattern and return
+  // false even when the port-specific permission exists.
+  // ---------------------------------------------------------------------------
+  it('returns true for a port-specific origin when that port pattern is granted', async () => {
+    control.grantOrigin(patternFor('https://example.com:8080'));
+    const result = await hasOrigin('https://example.com:8080');
+    expect(result).toBe(true);
+  });
+
+  it('uses the exact port in the contains call for a port-specific origin', async () => {
+    await hasOrigin('https://example.com:8080');
+    expect(chrome.permissions.contains).toHaveBeenCalledOnce();
+    const [arg] = (chrome.permissions.contains as ReturnType<typeof vi.fn>).mock.calls[0];
+    const origins: string[] = (arg as { origins: string[] }).origins;
+    // Must include the port — a mutant that strips the port (uses hostname) would use
+    // 'https://example.com/*' here and this assertion would fail.
+    expect(origins).toContain('https://example.com:8080/*');
+    expect(origins).not.toContain('https://example.com/*');
+  });
+
+  it('port-specific and port-less origins are independent in chrome.permissions.contains args', async () => {
+    // Grant only the standard (port-less) origin.
+    control.grantOrigin('https://example.com/*');
+
+    // hasOrigin for the port-specific origin must be false because 'https://example.com:8080/*'
+    // is NOT in the granted set. A port-stripping mutant that uses url.hostname (dropping :8080)
+    // would call contains({ origins: ['https://example.com/*'] }) — which IS granted — and
+    // incorrectly return true.
+    const result = await hasOrigin('https://example.com:8080');
+    expect(result).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// revokeOrigin — exact-match filter (not prefix/substring match)
+// ---------------------------------------------------------------------------
+
+describe('revokeOrigin: exact-match removal (kills includes/startsWith mutants)', () => {
+  // A mutant using .filter(o => !o.includes(origin)) would also remove
+  // 'https://example.com.evil.com' when revoking 'https://example.com'.
+  it('does NOT remove an origin that merely contains the revoked origin as a substring', async () => {
+    // Seed two origins where one is a substring of the other.
+    const { patchSettings } = await import('@/services/storage/settingsRepository');
+    await patchSettings({
+      grantedOrigins: ['https://example.com', 'https://example.com.evil.com'],
+    });
+    control.grantOrigin(patternFor('https://example.com'));
+    control.grantOrigin(patternFor('https://example.com.evil.com'));
+
+    // Revoke the shorter origin only.
+    await revokeOrigin('https://example.com');
+
+    const settings = await getSettings();
+    // The sibling that contains 'https://example.com' as a substring must remain.
+    expect(settings.grantedOrigins).not.toContain('https://example.com');
+    expect(settings.grantedOrigins).toContain('https://example.com.evil.com');
+  });
+
+  it('does NOT remove an origin that starts with the revoked origin', async () => {
+    // Seed two origins where one starts with the other.
+    const { patchSettings } = await import('@/services/storage/settingsRepository');
+    await patchSettings({
+      grantedOrigins: ['https://example.com', 'https://example.com.extra.org'],
+    });
+    control.grantOrigin(patternFor('https://example.com'));
+    control.grantOrigin(patternFor('https://example.com.extra.org'));
+
+    await revokeOrigin('https://example.com');
+
+    const settings = await getSettings();
+    expect(settings.grantedOrigins).not.toContain('https://example.com');
+    // startsWith mutant would incorrectly remove this sibling.
+    expect(settings.grantedOrigins).toContain('https://example.com.extra.org');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// requestOrigin: chrome.permissions.request must always be called
+// (kills shortcut-on-already-granted mutant)
+// ---------------------------------------------------------------------------
+
+describe('requestOrigin: chrome.permissions.request always called', () => {
+  // A mutant may short-circuit by checking settings first and returning true
+  // without calling chrome.permissions.request when the origin is already in
+  // settings. This would be wrong because: (a) the chrome permission could have
+  // been revoked externally, (b) the contract says we delegate to chrome.
+  it('calls chrome.permissions.request even when the origin is already in settings.grantedOrigins', async () => {
+    // Pre-seed origin in settings but NOT in chrome grantedOrigins.
+    const { patchSettings } = await import('@/services/storage/settingsRepository');
+    await patchSettings({ grantedOrigins: ['https://example.com'] });
+    // chrome grantedOrigins is empty — permission was externally revoked.
+
+    control.setGrantDecision(true);
+    await requestOrigin('https://example.com');
+
+    // A shortcut mutant that returns true from settings without calling chrome must fail here.
+    expect(chrome.permissions.request).toHaveBeenCalledOnce();
+  });
+
+  it('calls chrome.permissions.request even when origin is already in chrome grantedOrigins', async () => {
+    // Pre-grant at chrome level and in settings (both in sync).
+    control.grantOrigin(patternFor('https://example.com'));
+    const { patchSettings } = await import('@/services/storage/settingsRepository');
+    await patchSettings({ grantedOrigins: ['https://example.com'] });
+
+    control.setGrantDecision(true);
+    await requestOrigin('https://example.com');
+
+    // The implementation must still call chrome.permissions.request (it's a no-op to chrome
+    // when already granted, but the call must happen — skipping it is a contract violation).
+    expect(chrome.permissions.request).toHaveBeenCalledOnce();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// requestOrigin: trailing-slash normalization
+// ---------------------------------------------------------------------------
+
+describe('requestOrigin: trailing-slash normalization', () => {
+  // A mutant that stores the raw `origin` argument without normalizing would
+  // store 'https://example.com/' instead of 'https://example.com', breaking
+  // subsequent lookups that use the non-slash form.
+  it('stores the normalized origin (no trailing slash) when origin has a trailing slash', async () => {
+    control.setGrantDecision(true);
+    // Pass origin with trailing slash.
+    await requestOrigin('https://example.com/');
+
+    const settings = await getSettings();
+    // Must NOT contain the trailing-slash form.
+    expect(settings.grantedOrigins).not.toContain('https://example.com/');
+    // Must contain the canonical form without trailing slash.
+    expect(settings.grantedOrigins).toContain('https://example.com');
+  });
+
+  it('builds the chrome pattern correctly for an origin with a trailing slash', async () => {
+    control.setGrantDecision(true);
+    await requestOrigin('https://example.com/');
+
+    expect(chrome.permissions.request).toHaveBeenCalledOnce();
+    const [arg] = (chrome.permissions.request as ReturnType<typeof vi.fn>).mock.calls[0];
+    const origins: string[] = (arg as { origins: string[] }).origins;
+    // Pattern must be 'https://example.com/*' not 'https://example.com//*' or similar.
+    expect(origins[0]).toBe('https://example.com/*');
+  });
+
+  it('round-trips: hasOrigin returns true after granting with trailing-slash origin', async () => {
+    control.setGrantDecision(true);
+    await requestOrigin('https://example.com/');
+
+    // hasOrigin with the canonical form (no slash) must return true.
+    const result = await hasOrigin('https://example.com');
+    expect(result).toBe(true);
+  });
 });

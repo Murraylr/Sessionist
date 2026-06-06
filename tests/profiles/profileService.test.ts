@@ -310,4 +310,122 @@ describe('shouldPromptUpsell (CONTRACTS §11 / PRD §9.2)', () => {
     const prompt = await shouldPromptUpsell();
     expect(prompt).toBe(false);
   });
+
+  it('respects freeProfileLimit=1: true at 1 profile', async () => {
+    await patchSettings({ freeProfileLimit: 1 });
+    await saveCapturedProfile(baseProfile('p1'));
+    const prompt = await shouldPromptUpsell();
+    expect(prompt).toBe(true);
+  });
+
+  it('returns boolean (not undefined/null/Error)', async () => {
+    const prompt = await shouldPromptUpsell();
+    expect(typeof prompt).toBe('boolean');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// MUTATION SWEEP: saveCapturedProfile + listProfiles + updateProfileMeta
+// ---------------------------------------------------------------------------
+
+describe('saveCapturedProfile — mutation sweep', () => {
+  it('returned profile id matches the saved profile id', async () => {
+    const p = baseProfile('id-match');
+    const returned = await saveCapturedProfile(p);
+    expect(returned.id).toBe(p.id);
+  });
+
+  it('returned profile name matches the saved name', async () => {
+    const p = makeProfile({ name: 'precise-name' });
+    const returned = await saveCapturedProfile(p);
+    expect(returned.name).toBe('precise-name');
+  });
+
+  it('sizeBytes is positive (reflects actual content size)', async () => {
+    const p = makeProfile({ localStorage: { large: 'x'.repeat(500) } });
+    const returned = await saveCapturedProfile(p);
+    expect(returned.sizeBytes).toBeGreaterThan(0);
+  });
+
+  it('larger profile has larger sizeBytes than smaller profile', async () => {
+    const small = makeProfile({ cookies: [], localStorage: {} });
+    const large = makeProfile({
+      cookies: Array.from({ length: 10 }, (_, i) => makeCookie({ name: `c${i}` })),
+      localStorage: { key: 'x'.repeat(200) },
+    });
+    const savedSmall = await saveCapturedProfile(small);
+    const savedLarge = await saveCapturedProfile(large);
+    expect(savedLarge.sizeBytes).toBeGreaterThan(savedSmall.sizeBytes);
+  });
+
+  it('listProfiles reflects saved profiles in isolation', async () => {
+    expect(await listProfiles()).toHaveLength(0);
+    await saveCapturedProfile(baseProfile('only'));
+    const profiles = await listProfiles();
+    expect(profiles).toHaveLength(1);
+  });
+
+  it('all fields (domainScope, origin, tags, environment) round-trip through save+list', async () => {
+    const p = makeProfile({
+      origin: 'https://roundtrip.com',
+      domainScope: ['https://roundtrip.com', 'https://other.com'],
+      environment: 'staging',
+      tags: ['admin', 'qa'],
+    });
+    await saveCapturedProfile(p);
+    const profiles = await listProfiles();
+    const saved = profiles.find((x) => x.id === p.id)!;
+    expect(saved.origin).toBe('https://roundtrip.com');
+    expect(saved.domainScope).toContain('https://roundtrip.com');
+    expect(saved.environment).toBe('staging');
+    expect(saved.tags).toContain('admin');
+  });
+});
+
+describe('deleteProfile — mutation sweep', () => {
+  it('delete is idempotent: deleting the same id twice does not throw', async () => {
+    const p = baseProfile('idem');
+    await saveCapturedProfile(p);
+    await deleteProfile(p.id);
+    await expect(deleteProfile(p.id)).resolves.not.toThrow();
+  });
+
+  it('list is empty after deleting the only profile', async () => {
+    const p = baseProfile('last');
+    await saveCapturedProfile(p);
+    await deleteProfile(p.id);
+    expect(await listProfiles()).toHaveLength(0);
+  });
+});
+
+describe('updateProfileMeta — mutation sweep', () => {
+  it('updatedAt is updated to a more recent timestamp after meta update', async () => {
+    const p = makeProfile({ updatedAt: '2020-01-01T00:00:00.000Z' });
+    await saveCapturedProfile(p);
+    const updated = await updateProfileMeta(p.id, { name: 'new' });
+    expect(new Date(updated.updatedAt).getTime()).toBeGreaterThan(
+      new Date('2020-01-01T00:00:00.000Z').getTime(),
+    );
+  });
+
+  it('projectId can be updated', async () => {
+    const p = baseProfile('project-test');
+    await saveCapturedProfile(p);
+    const updated = await updateProfileMeta(p.id, { projectId: 'proj-123' });
+    expect(updated.projectId).toBe('proj-123');
+  });
+
+  it('id is unchanged after meta update', async () => {
+    const p = baseProfile('id-unchanged');
+    await saveCapturedProfile(p);
+    const updated = await updateProfileMeta(p.id, { name: 'new-name' });
+    expect(updated.id).toBe(p.id);
+  });
+
+  it('origin is unchanged after meta update', async () => {
+    const p = makeProfile({ origin: 'https://should-not-change.com' });
+    await saveCapturedProfile(p);
+    const updated = await updateProfileMeta(p.id, { name: 'new-name' });
+    expect(updated.origin).toBe('https://should-not-change.com');
+  });
 });

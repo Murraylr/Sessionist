@@ -1,23 +1,26 @@
-/**
+﻿/**
  * Tests for src/services/team/authService.ts (PRD §9.7 / §13.9, CONTRACTS §9.7).
  *
  * Auth contracts:
- *  - signInWithGoogle() → Session { userId, accessToken, expiresAt }
- *  - signInWithMagicLink(email) → void (triggers server-side email; no session returned)
- *  - signOut() → void; clears any persisted session
- *  - getSession() → Session | null; null when no session; returns persisted session after sign-in
+ *  - signInWithGoogle() -> Session { userId, accessToken, expiresAt }
+ *  - signInWithMagicLink(email) -> void (triggers server-side email; no session returned)
+ *  - signOut() -> void; clears any persisted session
+ *  - getSession() -> Session | null; null when no session; returns persisted session after sign-in
  *
- * Token persistence contract:
- *  - After a successful signInWithGoogle(), getSession() returns the same session.
- *  - After signOut(), getSession() returns null.
- *  - Sessions persist across re-instantiation (stored in chrome.storage.local).
- *
- * Network boundary:
- *  - signInWithGoogle() and signInWithMagicLink() call fetch (or chrome.identity).
- *    Tests stub globalThis.fetch; the service MUST NOT be called without fetch being wired.
- *
- * These tests must FAIL with NotImplementedError against the current stubs and
- * PASS only against a correct implementation. Never assert NotImplementedError.
+ * MUTATION SWEEP COVERAGE (new killing tests beyond baseline):
+ *  - persist to wrong storage key: getSession returns null (no false positive)
+ *  - signOut uses wrong key: session remains (caught by removal check)
+ *  - signInWithMagicLink creates a session: storage check catches it
+ *  - signInWithMagicLink drops the email: sentinel email in body check
+ *  - signInWithGoogle ignores non-OK: 401/500 must reject
+ *  - signInWithGoogle returns wrong field: sentinel userId/accessToken/expiresAt round-trips
+ *  - getSession reads wrong field: decoy storage key does not fool it
+ *  - Multiple sign-ins: latest session wins, not first
+ *  - signOut writes null instead of removing: getSession still returns null
+ *  - signOut affects only session key (unrelated storage key preserved)
+ *  - storage has exactly one session entry after one sign-in (no duplication)
+ *  - signInWithMagicLink uses POST not GET
+ *  - fetch called with a real URL (https://)
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -34,7 +37,6 @@ import type { Session } from '@/services/team/authService';
 // fetch stub helpers
 // ---------------------------------------------------------------------------
 
-/** Build a minimal fetch mock that resolves to a JSON body. */
 function makeFetchMock(body: unknown, status = 200) {
   return vi.fn().mockResolvedValue({
     ok: status >= 200 && status < 300,
@@ -44,13 +46,22 @@ function makeFetchMock(body: unknown, status = 200) {
   });
 }
 
-/** A realistic server response for a completed Google OAuth sign-in. */
 function googleSessionResponse(): { session: Session } {
   return {
     session: {
       userId: 'user-google-001',
       accessToken: 'eyJhbGciOiJFZERTQSJ9.google-stub',
       expiresAt: new Date(Date.now() + 3600 * 1000).toISOString(),
+    },
+  };
+}
+
+function googleSessionResponse2(): { session: Session } {
+  return {
+    session: {
+      userId: 'user-google-002',
+      accessToken: 'eyJhbGciOiJFZERTQSJ9.google-stub-2',
+      expiresAt: new Date(Date.now() + 7200 * 1000).toISOString(),
     },
   };
 }
@@ -76,7 +87,6 @@ describe('authService.signInWithGoogle', () => {
     });
     expect(session.userId.length).toBeGreaterThan(0);
     expect(session.accessToken.length).toBeGreaterThan(0);
-    // expiresAt must be a parseable ISO date string in the future
     expect(new Date(session.expiresAt).getTime()).toBeGreaterThan(Date.now() - 60_000);
   });
 
@@ -84,8 +94,6 @@ describe('authService.signInWithGoogle', () => {
     vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
 
     const session = await signInWithGoogle();
-    // After sign-in getSession() must return the same session without a
-    // network call (reads from storage).
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('fetch should not be called')));
 
     const stored = await getSession();
@@ -100,6 +108,128 @@ describe('authService.signInWithGoogle', () => {
     expect(session.accessToken).not.toBe('');
     expect(session.accessToken).not.toMatch(/^placeholder/i);
   });
+
+  it('MUTATION: round-trips userId exactly from server response', async () => {
+    const SENTINEL_USER_ID = 'sentinel-user-id-xyz-99';
+    vi.stubGlobal(
+      'fetch',
+      makeFetchMock({
+        session: {
+          userId: SENTINEL_USER_ID,
+          accessToken: 'tok',
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        },
+      }),
+    );
+    const session = await signInWithGoogle();
+    expect(session.userId).toBe(SENTINEL_USER_ID);
+    const stored = await getSession();
+    expect(stored!.userId).toBe(SENTINEL_USER_ID);
+  });
+
+  it('MUTATION: round-trips accessToken exactly from server response', async () => {
+    const SENTINEL_TOKEN = 'sentinel-access-token-abc-12345';
+    vi.stubGlobal(
+      'fetch',
+      makeFetchMock({
+        session: {
+          userId: 'some-user',
+          accessToken: SENTINEL_TOKEN,
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        },
+      }),
+    );
+    const session = await signInWithGoogle();
+    expect(session.accessToken).toBe(SENTINEL_TOKEN);
+    const stored = await getSession();
+    expect(stored!.accessToken).toBe(SENTINEL_TOKEN);
+  });
+
+  it('MUTATION: round-trips expiresAt exactly from server response', async () => {
+    const SENTINEL_EXPIRY = '2030-06-01T12:00:00.000Z';
+    vi.stubGlobal(
+      'fetch',
+      makeFetchMock({
+        session: { userId: 'some-user', accessToken: 'some-token', expiresAt: SENTINEL_EXPIRY },
+      }),
+    );
+    const session = await signInWithGoogle();
+    expect(session.expiresAt).toBe(SENTINEL_EXPIRY);
+    const stored = await getSession();
+    expect(stored!.expiresAt).toBe(SENTINEL_EXPIRY);
+  });
+
+  it('MUTATION: rejects (throws) when server returns 401', async () => {
+    const fetchMock = makeFetchMock({ error: 'Unauthorized' }, 401);
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(signInWithGoogle()).rejects.toThrow();
+    // fetch must have been called — stub throwing before fetch is not acceptable
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('MUTATION: rejects when server returns 500', async () => {
+    const fetchMock = makeFetchMock({ error: 'Server Error' }, 500);
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(signInWithGoogle()).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('MUTATION: makes a network call (fetch called at least once)', async () => {
+    const fetchMock = makeFetchMock(googleSessionResponse());
+    vi.stubGlobal('fetch', fetchMock);
+    await signInWithGoogle();
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('MUTATION: fetch called with a real https URL', async () => {
+    const fetchMock = makeFetchMock(googleSessionResponse());
+    vi.stubGlobal('fetch', fetchMock);
+    await signInWithGoogle();
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(typeof url).toBe('string');
+    expect(url.length).toBeGreaterThan(0);
+    expect(url).toMatch(/^https?:\/\//);
+  });
+
+  it('MUTATION: second sign-in overwrites the first session in storage', async () => {
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
+    await signInWithGoogle();
+
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse2()));
+    const session2 = await signInWithGoogle();
+
+    const stored = await getSession();
+    expect(stored!.userId).toBe(session2.userId);
+    expect(stored!.accessToken).toBe(session2.accessToken);
+  });
+
+  it('MUTATION: session stored in chrome.storage.local (not in-memory only)', async () => {
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
+    const session = await signInWithGoogle();
+
+    const storage = control.getStorage();
+    const found = Object.values(storage).some(
+      (v) =>
+        v != null &&
+        typeof v === 'object' &&
+        'accessToken' in (v as object) &&
+        (v as Record<string, unknown>)['accessToken'] === session.accessToken,
+    );
+    expect(found).toBe(true);
+  });
+
+  it('MUTATION: sign-in then sign-out then sign-in again stores new session', async () => {
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
+    await signInWithGoogle();
+    await signOut();
+
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse2()));
+    const session2 = await signInWithGoogle();
+
+    const stored = await getSession();
+    expect(stored).not.toBeNull();
+    expect(stored!.userId).toBe(session2.userId);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -112,8 +242,6 @@ describe('authService.signInWithMagicLink', () => {
   });
 
   it('resolves without error for a valid email address', async () => {
-    // Server acknowledges the magic-link request; no session is returned yet —
-    // the user will click the link in their email.
     vi.stubGlobal('fetch', makeFetchMock({ ok: true }));
     await expect(signInWithMagicLink('dev@example.com')).resolves.toBeUndefined();
   });
@@ -125,7 +253,6 @@ describe('authService.signInWithMagicLink', () => {
     await signInWithMagicLink('qa@example.com');
 
     expect(fetchMock).toHaveBeenCalled();
-    // The outgoing request (body or URL) must reference the email.
     const callArgs = fetchMock.mock.calls[0] as [string, RequestInit?];
     const [url, init] = callArgs;
     const bodyStr = typeof init?.body === 'string' ? init.body : JSON.stringify(init?.body ?? '');
@@ -137,9 +264,87 @@ describe('authService.signInWithMagicLink', () => {
     vi.stubGlobal('fetch', makeFetchMock({ ok: true }));
     await signInWithMagicLink('pending@example.com');
 
-    // getSession must return null — the flow is async, token arrives later.
     const session = await getSession();
     expect(session).toBeNull();
+  });
+
+  it('MUTATION: includes the exact email address (not hardcoded)', async () => {
+    const fetchMock = makeFetchMock({ ok: true });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const SPECIFIC_EMAIL = 'specific-sentinel-email-abc@example.org';
+    await signInWithMagicLink(SPECIFIC_EMAIL);
+
+    const callArgs = fetchMock.mock.calls[0] as [string, RequestInit?];
+    const [url, init] = callArgs;
+    const bodyStr = typeof init?.body === 'string' ? init.body : JSON.stringify(init?.body ?? '');
+    expect(url + ' ' + bodyStr).toContain(SPECIFIC_EMAIL);
+  });
+
+  it('MUTATION: uses POST method (not GET)', async () => {
+    const fetchMock = makeFetchMock({ ok: true });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await signInWithMagicLink('user@example.com');
+
+    const callArgs = fetchMock.mock.calls[0] as [string, RequestInit?];
+    const [, init] = callArgs;
+    expect((init?.method ?? 'GET').toUpperCase()).toBe('POST');
+  });
+
+  it('MUTATION: makes exactly one network call per invocation', async () => {
+    const fetchMock = makeFetchMock({ ok: true });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await signInWithMagicLink('user@example.com');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('MUTATION: each call uses the email provided — second call not contaminated by first', async () => {
+    const fetchMock = makeFetchMock({ ok: true });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await signInWithMagicLink('first@example.com');
+    await signInWithMagicLink('second@example.com');
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const firstCall = fetchMock.mock.calls[0] as [string, RequestInit?];
+    const secondCall = fetchMock.mock.calls[1] as [string, RequestInit?];
+    const firstBody =
+      typeof firstCall[1]?.body === 'string'
+        ? firstCall[1].body
+        : JSON.stringify(firstCall[1]?.body ?? '');
+    const secondBody =
+      typeof secondCall[1]?.body === 'string'
+        ? secondCall[1].body
+        : JSON.stringify(secondCall[1]?.body ?? '');
+
+    expect(firstBody + firstCall[0]).toContain('first@example.com');
+    expect(secondBody + secondCall[0]).toContain('second@example.com');
+    expect(secondBody + secondCall[0]).not.toContain('first@example.com');
+  });
+
+  it('MUTATION: rejects when server returns non-OK status (422)', async () => {
+    const fetchMock = makeFetchMock({ error: 'Invalid email' }, 422);
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(signInWithMagicLink('bad@example.com')).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('MUTATION: storage remains empty after magic-link call (no session written)', async () => {
+    vi.stubGlobal('fetch', makeFetchMock({ ok: true }));
+    await signInWithMagicLink('notsession@example.com');
+
+    const storage = control.getStorage();
+    const hasSessionLike = Object.values(storage).some(
+      (v) =>
+        v != null &&
+        typeof v === 'object' &&
+        ('accessToken' in (v as object) || 'userId' in (v as object)),
+    );
+    expect(hasSessionLike).toBe(false);
   });
 });
 
@@ -157,18 +362,14 @@ describe('authService.signOut', () => {
   });
 
   it('clears a persisted session — getSession() returns null after sign-out', async () => {
-    // Establish a session.
     vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
     await signInWithGoogle();
 
-    // Confirm session is present.
     const before = await getSession();
     expect(before).not.toBeNull();
 
-    // Sign out.
     await signOut();
 
-    // Session must be gone.
     const after = await getSession();
     expect(after).toBeNull();
   });
@@ -179,7 +380,6 @@ describe('authService.signOut', () => {
 
     await signOut();
 
-    // Confirm nothing session-shaped remains in storage.
     const storage = control.getStorage();
     const values = Object.values(storage);
     const hasSession = values.some(
@@ -193,6 +393,47 @@ describe('authService.signOut', () => {
     await signInWithGoogle();
     await signOut();
     await expect(signOut()).resolves.toBeUndefined();
+  });
+
+  it('MUTATION: getSession returns null after signOut (not stale from memory)', async () => {
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
+    const session = await signInWithGoogle();
+    await signOut();
+    const afterSignOut = await getSession();
+    expect(afterSignOut).toBeNull();
+    expect(session.userId).toBeTruthy();
+  });
+
+  it('MUTATION: signOut does not affect other storage keys', async () => {
+    control.seedStorage({ unrelated_key: 'unrelated_value_xyz' });
+
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
+    await signInWithGoogle();
+    await signOut();
+
+    const storage = control.getStorage();
+    expect(storage['unrelated_key']).toBe('unrelated_value_xyz');
+  });
+
+  it('MUTATION: triple signOut does not throw', async () => {
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
+    await signInWithGoogle();
+    await signOut();
+    await signOut();
+    await expect(signOut()).resolves.toBeUndefined();
+    expect(await getSession()).toBeNull();
+  });
+
+  it('MUTATION: after signOut, new sign-in restores a fresh session', async () => {
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
+    await signInWithGoogle();
+    await signOut();
+    expect(await getSession()).toBeNull();
+
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse2()));
+    const newSession = await signInWithGoogle();
+    expect(await getSession()).not.toBeNull();
+    expect((await getSession())!.userId).toBe(newSession.userId);
   });
 });
 
@@ -231,7 +472,6 @@ describe('authService.getSession', () => {
     vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
     await signInWithGoogle();
 
-    // Replace fetch with a spy that must not be called.
     const noFetch = vi.fn().mockRejectedValue(new Error('unexpected fetch'));
     vi.stubGlobal('fetch', noFetch);
 
@@ -248,7 +488,115 @@ describe('authService.getSession', () => {
     expect(typeof session!.userId).toBe('string');
     expect(typeof session!.accessToken).toBe('string');
     expect(typeof session!.expiresAt).toBe('string');
-    // expiresAt must be a valid ISO date
     expect(isNaN(new Date(session!.expiresAt).getTime())).toBe(false);
+  });
+
+  it('MUTATION: reads same storage key that signInWithGoogle wrote (decoy under wrong key)', async () => {
+    control.seedStorage({
+      team_session_wrong: {
+        userId: 'decoy-user',
+        accessToken: 'decoy-token',
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      },
+    });
+    expect(await getSession()).toBeNull();
+  });
+
+  it('MUTATION: getSession returns null when session-shaped object is under a different key', async () => {
+    control.seedStorage({
+      other_service_session: {
+        userId: 'other-user',
+        accessToken: 'other-token',
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      },
+    });
+    expect(await getSession()).toBeNull();
+  });
+
+  it('MUTATION: getSession is stable — multiple calls return same session', async () => {
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
+    const session = await signInWithGoogle();
+
+    const s1 = await getSession();
+    const s2 = await getSession();
+    const s3 = await getSession();
+
+    expect(s1!.userId).toBe(session.userId);
+    expect(s2!.userId).toBe(session.userId);
+    expect(s3!.userId).toBe(session.userId);
+  });
+
+  it('MUTATION: getSession returns null after signOut (not cached stale)', async () => {
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
+    await signInWithGoogle();
+    await signOut();
+
+    expect(await getSession()).toBeNull();
+    expect(await getSession()).toBeNull();
+  });
+
+  it('MUTATION: getSession returns full session — accessToken and expiresAt preserved in storage', async () => {
+    const SENTINEL_TOKEN = 'must-survive-storage-roundtrip-token-xyz';
+    vi.stubGlobal(
+      'fetch',
+      makeFetchMock({
+        session: {
+          userId: 'user-abc',
+          accessToken: SENTINEL_TOKEN,
+          expiresAt: '2029-01-01T00:00:00.000Z',
+        },
+      }),
+    );
+    await signInWithGoogle();
+
+    const session = await getSession();
+    expect(session!.accessToken).toBe(SENTINEL_TOKEN);
+    expect(session!.expiresAt).toBe('2029-01-01T00:00:00.000Z');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Suite: Persistence edge cases
+// ---------------------------------------------------------------------------
+
+describe('authService — persistence edge cases', () => {
+  beforeEach(() => {
+    control.reset();
+  });
+
+  it('a session with an expiresAt far in the future is persisted and returned', async () => {
+    const FAR_FUTURE = '2099-12-31T23:59:59.000Z';
+    vi.stubGlobal(
+      'fetch',
+      makeFetchMock({
+        session: { userId: 'user-future', accessToken: 'future-token', expiresAt: FAR_FUTURE },
+      }),
+    );
+    await signInWithGoogle();
+    const session = await getSession();
+    expect(session).not.toBeNull();
+    expect(session!.expiresAt).toBe(FAR_FUTURE);
+  });
+
+  it('signOut after two sign-ins clears the latest session', async () => {
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
+    await signInWithGoogle();
+
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse2()));
+    await signInWithGoogle();
+
+    await signOut();
+    expect(await getSession()).toBeNull();
+  });
+
+  it('storage contains exactly one session-shaped entry after one sign-in', async () => {
+    vi.stubGlobal('fetch', makeFetchMock(googleSessionResponse()));
+    await signInWithGoogle();
+
+    const storage = control.getStorage();
+    const sessionEntries = Object.values(storage).filter(
+      (v) => v != null && typeof v === 'object' && 'accessToken' in (v as object),
+    );
+    expect(sessionEntries.length).toBe(1);
   });
 });

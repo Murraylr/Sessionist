@@ -358,3 +358,72 @@ describe('handleRequest — exhaustiveness: all known profile/snapshot types rou
     });
   }
 });
+
+// ---------------------------------------------------------------------------
+// MUTATION SWEEP: router integration with real service outcomes
+// ---------------------------------------------------------------------------
+
+describe('Router — mutation sweep: real service integration', () => {
+  it('profiles/list returns ok:true with an array after saving a profile', async () => {
+    const p = makeProfile({ name: 'router-list' });
+    await saveProfile(p);
+    const envelope = await dispatch({ type: 'profiles/list' });
+    expect(envelope!.ok).toBe(true);
+    const arr = envelope!.value as Array<{ id: string }>;
+    expect(arr.some((x) => x.id === p.id)).toBe(true);
+  });
+
+  it('profiles/delete removes the profile (verified via subsequent profiles/list)', async () => {
+    const p = makeProfile({ name: 'router-delete' });
+    await saveProfile(p);
+    const delEnvelope = await dispatch({ type: 'profiles/delete', profileId: p.id });
+    expect(delEnvelope!.ok).toBe(true);
+    const listEnvelope = await dispatch({ type: 'profiles/list' });
+    const arr = listEnvelope!.value as Array<{ id: string }>;
+    expect(arr.some((x) => x.id === p.id)).toBe(false);
+  });
+
+  it('profiles/shouldPromptUpsell returns ok:true with boolean value', async () => {
+    const envelope = await dispatch({ type: 'profiles/shouldPromptUpsell' });
+    expect(envelope!.ok).toBe(true);
+    expect(typeof envelope!.value).toBe('boolean');
+  });
+
+  it('snapshots/list returns ok:true with an array', async () => {
+    const envelope = await dispatch({ type: 'snapshots/list' });
+    expect(envelope!.ok).toBe(true);
+    expect(Array.isArray(envelope!.value)).toBe(true);
+  });
+
+  it('snapshots/restore for non-existent id returns ok:false with non-empty error', async () => {
+    control.grantOrigin('https://example.com/*');
+    control.addTab({ url: 'https://example.com/', id: 77 });
+    const envelope = await dispatch({
+      type: 'snapshots/restore',
+      snapshotId: 'totally-fake-id',
+      tabId: 77,
+    });
+    expect(envelope!.ok).toBe(false);
+    expect(typeof envelope!.error).toBe('string');
+    expect(envelope!.error!.length).toBeGreaterThan(0);
+  });
+
+  it('backgroundMessageListener returns true (keeps channel open) before resolving', () => {
+    // The listener must return true synchronously to keep the channel open for async response.
+    const kept = backgroundMessageListener(
+      { type: 'profiles/shouldPromptUpsell' },
+      sameSender(),
+      () => {},
+    );
+    expect(kept).toBe(true);
+  });
+
+  it('sanitizeError truncation: NotImplementedError with very long feature name truncates correctly', () => {
+    const feature = 'A'.repeat(250);
+    const err = new NotImplementedError(feature);
+    const sanitized = sanitizeError(err);
+    // Total is "NotImplementedError: " + up to 200 chars of the message.
+    // Full message is "Not implemented: " + 250 chars, sliced to 200.
+    expect(sanitized.length).toBeLessThan(300);
+  });
+});

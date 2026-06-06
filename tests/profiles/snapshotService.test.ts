@@ -2,10 +2,14 @@
  * Tests for snapshotService: takeSnapshot and restoreSnapshotAsSwitch.
  * PRD §8 (principle 5 — snapshot before destructive), §9.2, CONTRACTS §3.
  *
+ * REVISED: avoids control.reset() mid-test (it clears chrome.storage.local,
+ * losing persisted snapshots). Instead, cookies are cleared via the real
+ * cookie API to simulate state changes without losing storage.
+ *
  * Golden rule: never assert NotImplementedError is thrown.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { control } from '../harness/fakeChrome';
 import { takeSnapshot, restoreSnapshotAsSwitch } from '@/services/profiles/snapshotService';
 import { getSnapshot } from '@/services/storage/profileRepository';
@@ -162,16 +166,26 @@ describe('restoreSnapshotAsSwitch — returns SwitchResult', () => {
   });
 
   it('restores cookies from the snapshot back to the cookie store', async () => {
+    /**
+     * FIXED: Do NOT use control.reset() here — it would clear chrome.storage.local
+     * and lose the persisted snapshot. Instead, manually clear cookies via the
+     * cookie API to simulate a different state, keeping storage intact.
+     */
     seedOriginCookies('example.com', [['original_cookie', 'original_val']]);
     const tab = grantedTab('https://example.com/');
     const snap = await takeSnapshot('https://example.com', tab.id, 'pre-switch');
 
-    // Simulate state change after snapshot.
-    control.reset();
-    control.grantOrigin('https://example.com/*');
-    const tab2 = control.addTab({ url: 'https://example.com/', id: tab.id });
+    // Simulate state change: remove cookies without touching storage.
+    const toRemove = control.getCookies().filter((c) => c.domain === 'example.com');
+    for (const c of toRemove) {
+      const url = `${c.secure ? 'https' : 'http'}://${c.domain.replace(/^\./, '')}${c.path}`;
+      await chrome.cookies.remove({ url, name: c.name });
+    }
+    // Verify cookies are cleared.
+    expect(control.getCookies().filter((c) => c.domain === 'example.com')).toHaveLength(0);
 
-    await restoreSnapshotAsSwitch(snap.id, tab2.id);
+    // Restore from snapshot.
+    await restoreSnapshotAsSwitch(snap.id, tab.id);
     const stored = control.getCookies().filter((c) => c.domain === 'example.com');
     expect(stored.some((c) => c.name === 'original_cookie')).toBe(true);
   });
@@ -207,5 +221,112 @@ describe('restoreSnapshotAsSwitch — returns SwitchResult', () => {
       expect(r).toHaveProperty('store');
       expect(r).toHaveProperty('status');
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// MUTATION SWEEP: restoreSnapshotAsSwitch
+// ---------------------------------------------------------------------------
+
+describe('restoreSnapshotAsSwitch — mutation sweep', () => {
+  it('reloadedTabId matches the provided tabId', async () => {
+    const tab = grantedTab('https://example.com/');
+    const snap = await takeSnapshot('https://example.com', tab.id, 'pre-switch');
+    const result = await restoreSnapshotAsSwitch(snap.id, tab.id);
+    expect(result.reloadedTabId).toBe(tab.id);
+  });
+
+  it('cookies result has status applied when restore succeeds', async () => {
+    seedOriginCookies('example.com', [['c', 'v']]);
+    const tab = grantedTab('https://example.com/');
+    const snap = await takeSnapshot('https://example.com', tab.id, 'pre-switch');
+    const result = await restoreSnapshotAsSwitch(snap.id, tab.id);
+    const cookiesResult = result.results.find((r) => r.store === 'cookies');
+    expect(cookiesResult).toBeDefined();
+    expect(cookiesResult!.status).toBe('applied');
+  });
+
+  it('localStorage result has status applied when restore succeeds', async () => {
+    const tab = grantedTab('https://example.com/', { k: 'v' });
+    const snap = await takeSnapshot('https://example.com', tab.id, 'pre-switch');
+    const result = await restoreSnapshotAsSwitch(snap.id, tab.id);
+    const lsResult = result.results.find((r) => r.store === 'localStorage');
+    expect(lsResult).toBeDefined();
+    expect(lsResult!.status).toBe('applied');
+  });
+
+  it('succeeded=false when cookieSet fails', async () => {
+    seedOriginCookies('example.com', [['c', 'v']]);
+    const tab = grantedTab('https://example.com/');
+    const snap = await takeSnapshot('https://example.com', tab.id, 'pre-switch');
+    control.setFailure({ cookieSet: true });
+    const result = await restoreSnapshotAsSwitch(snap.id, tab.id);
+    control.setFailure({ cookieSet: false });
+    expect(result.succeeded).toBe(false);
+  });
+
+  it('cookies StoreResult is failed when cookieSet fails', async () => {
+    seedOriginCookies('example.com', [['c', 'v']]);
+    const tab = grantedTab('https://example.com/');
+    const snap = await takeSnapshot('https://example.com', tab.id, 'pre-switch');
+    control.setFailure({ cookieSet: true });
+    const result = await restoreSnapshotAsSwitch(snap.id, tab.id);
+    control.setFailure({ cookieSet: false });
+    const cookiesResult = result.results.find((r) => r.store === 'cookies');
+    expect(cookiesResult!.status).toBe('failed');
+  });
+
+  it('tabs.reload is called with the correct tabId', async () => {
+    const tab = grantedTab('https://example.com/');
+    const snap = await takeSnapshot('https://example.com', tab.id, 'pre-switch');
+    const reloadSpy = vi.spyOn(chrome.tabs, 'reload');
+    await restoreSnapshotAsSwitch(snap.id, tab.id);
+    expect(reloadSpy).toHaveBeenCalled();
+    const calledWithTab = reloadSpy.mock.calls.some(([id]) => id === tab.id);
+    expect(calledWithTab).toBe(true);
+    reloadSpy.mockRestore();
+  });
+
+  it('all statuses in results are from the valid enum', async () => {
+    const tab = grantedTab('https://example.com/');
+    const snap = await takeSnapshot('https://example.com', tab.id, 'pre-switch');
+    const result = await restoreSnapshotAsSwitch(snap.id, tab.id);
+    const valid = new Set(['applied', 'cleared', 'skipped', 'failed', 'not-captured']);
+    for (const r of result.results) {
+      expect(valid.has(r.status)).toBe(true);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// MUTATION SWEEP: takeSnapshot
+// ---------------------------------------------------------------------------
+
+describe('takeSnapshot — mutation sweep: argument usage', () => {
+  it('origin is recorded exactly as passed (not normalized)', async () => {
+    const tab = grantedTab('https://staging.example.com/');
+    const snap = await takeSnapshot('https://staging.example.com', tab.id, 'pre-switch');
+    // Mutation kill: recording the wrong origin (e.g. from tab.url instead of param)
+    expect(snap.origin).toBe('https://staging.example.com');
+  });
+
+  it('without domainScope param, domainScope defaults to include the origin', async () => {
+    const tab = grantedTab('https://example.com/');
+    const snap = await takeSnapshot('https://example.com', tab.id, 'pre-switch');
+    expect(snap.domainScope).toContain('https://example.com');
+  });
+
+  it('snapshot captures zero cookies when there are none for the domain', async () => {
+    const tab = grantedTab('https://empty.com/');
+    const snap = await takeSnapshot('https://empty.com', tab.id, 'pre-switch');
+    expect(snap.cookies).toHaveLength(0);
+  });
+
+  it('snapshot preserves the exact cookie values (not stale or cached)', async () => {
+    seedOriginCookies('example.com', [['sess', 'value_at_snapshot_time']]);
+    const tab = grantedTab('https://example.com/');
+    const snap = await takeSnapshot('https://example.com', tab.id, 'pre-switch');
+    const c = snap.cookies.find((x) => x.name === 'sess');
+    expect(c!.value).toBe('value_at_snapshot_time');
   });
 });

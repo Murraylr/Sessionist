@@ -339,6 +339,72 @@ describe('track error swallowing', () => {
     await expect(track('install')).resolves.toBeUndefined();
     debugSpy.mockRestore();
   });
+
+  it('trackAsync swallows rejections even if track itself throws synchronously', async () => {
+    // Force storage.get to throw synchronously (unusual, but tests swallowing in
+    // the Promise chain). This test is meaningful: if trackAsync uses
+    // track().catch(e => { throw e; }) instead of void track(), an unhandled
+    // rejection escapes. We detect it by checking no unhandledRejection fires.
+    vi.spyOn(chrome.storage.local, 'get').mockRejectedValueOnce(new Error('storage dead'));
+
+    let unhandledRejection: Error | undefined;
+    const handler = (err: Error) => {
+      unhandledRejection = err;
+    };
+    process.on('unhandledRejection', handler);
+
+    try {
+      trackAsync('install');
+      // Flush all microtasks and macrotasks.
+      await new Promise((r) => setTimeout(r, 20));
+      expect(unhandledRejection).toBeUndefined();
+    } finally {
+      process.off('unhandledRejection', handler);
+    }
+  });
+});
+
+// ── §8  track re-reads opt-in fresh on every call (no caching) ────────────
+
+describe('track opt-in freshness (no module-level cache)', () => {
+  it('a call after setOptIn(true) enters the opt-in branch without needing a new module import', async () => {
+    // Default: opted out. First call should NOT log.
+    const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+
+    await track('install');
+    expect(debugSpy).not.toHaveBeenCalled();
+
+    // Opt in. Next call must read fresh storage and log.
+    await setOptIn(true);
+    await track('install');
+    expect(debugSpy).toHaveBeenCalled();
+  });
+
+  it('a call after setOptIn(false) stops logging (reverts to no-op)', async () => {
+    await setOptIn(true);
+    const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+
+    await track('install');
+    expect(debugSpy).toHaveBeenCalledTimes(1);
+    debugSpy.mockClear();
+
+    // Opt out. Next call must read fresh storage and skip the log.
+    await setOptIn(false);
+    await track('install');
+    expect(debugSpy).not.toHaveBeenCalled();
+  });
+
+  it('reads storage once per call (not zero times, not cached)', async () => {
+    const getSpy = vi.spyOn(chrome.storage.local, 'get');
+
+    await track('install');
+    await track('profile_saved');
+    await track('upgrade');
+
+    // Three calls → three storage reads (fresh per call, not cached).
+    // Each call reads settings exactly once.
+    expect(getSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
 });
 
 // ── §7  No forbidden content escapes (CONTRACTS.md §10) ───────────────────

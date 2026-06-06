@@ -375,3 +375,98 @@ describe('router — full envelope via sendMessage (success path when implemente
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// handleRequest cookies/delete — partitionKey passthrough
+// ---------------------------------------------------------------------------
+
+describe('handleRequest cookies/delete — partitionKey passthrough', () => {
+  it('passes partitionKey from the message to the service (only matching partition is deleted)', async () => {
+    control.seedCookies([
+      {
+        name: 'token',
+        domain: 'example.com',
+        path: '/',
+        partitionKey: { topLevelSite: 'https://site-a.com' },
+      },
+      {
+        name: 'token',
+        domain: 'example.com',
+        path: '/',
+        partitionKey: { topLevelSite: 'https://site-b.com' },
+      },
+    ]);
+    await handleRequest({
+      type: 'cookies/delete',
+      cookie: {
+        name: 'token',
+        domain: 'example.com',
+        path: '/',
+        partitionKey: 'https://site-a.com',
+      },
+    });
+    const remaining = control.getCookies();
+    // site-b must survive
+    const siteB = remaining.find(
+      (c) => c.name === 'token' && JSON.stringify(c.partitionKey ?? '').includes('site-b'),
+    );
+    expect(siteB).toBeDefined();
+  });
+
+  it('via sendMessage: cookies/delete with partitionKey returns ok:true', async () => {
+    control.seedCookies([
+      {
+        name: 'pk',
+        domain: 'example.com',
+        path: '/',
+        partitionKey: { topLevelSite: 'https://top.com' },
+      },
+    ]);
+    const resp = await send({
+      type: 'cookies/delete',
+      cookie: {
+        name: 'pk',
+        domain: 'example.com',
+        path: '/',
+        partitionKey: 'https://top.com',
+      },
+    });
+    expect(resp.ok).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// handleRequest cookies/set — creates cookie and can be listed back
+// ---------------------------------------------------------------------------
+
+describe('handleRequest cookies/set + cookies/list round-trip', () => {
+  it('a cookie set via cookies/set is visible via cookies/list', async () => {
+    const cookie = makeCookie({
+      name: 'rtCookie',
+      domain: 'example.com',
+      value: 'rtVal',
+      secure: false,
+    });
+    await handleRequest({ type: 'cookies/set', cookie });
+    const listed = (await handleRequest({
+      type: 'cookies/list',
+      origin: 'https://example.com',
+    })) as CookieRecord[];
+    expect(listed.some((c) => c.name === 'rtCookie' && c.value === 'rtVal')).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// handleRequest cookies/deleteAll — returns exact count, 0 for empty
+// ---------------------------------------------------------------------------
+
+describe('handleRequest cookies/deleteAll — zero count', () => {
+  it('returns 0 when there are no cookies for the origin', async () => {
+    control.seedCookies([{ name: 'other', domain: 'other.com' }]);
+    const result = (await handleRequest({
+      type: 'cookies/deleteAll',
+      origin: 'https://example.com',
+    })) as number;
+    expect(result).toBe(0);
+  });
+});

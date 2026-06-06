@@ -36,7 +36,7 @@ import type { Page } from '@playwright/test';
  * with the given name. Returns after the profile is visible in the panel.
  */
 async function captureProfile(panel: Page, name: string): Promise<void> {
-  await panel.getByRole('button', { name: /capture session/i }).click();
+  await panel.getByRole('button', { name: /capture current|capture session/i }).click();
 
   const grantBtn = panel.getByRole('button', { name: /grant|allow/i });
   if (await grantBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {

@@ -9,17 +9,15 @@
  *  - isPassphraseSet() returns false initially (no passphrase configured).
  *  - isUnlocked() returns false initially (vault not yet unlocked).
  *
- * HARDENING:
- *  - Persistence test calls _resetCacheForTesting() between the two
- *    getOrCreateDataKey() calls so the second is forced to reload from storage,
- *    not return the in-memory cache. A pure in-memory impl that never persists
- *    will fail this test.
- *  - Proves that a blob encrypted before the reset decrypts after.
- *
- * ADDED GAP:
- *  - isPassphraseSet() returns true after setPassphrase().
- *  - isUnlocked() returns true after unlockWithPassphrase() and false after
- *    _resetCacheForTesting() (uses the seam to exercise the boundary).
+ * MUTATION CLASSES KILLED:
+ *  - Memory-only key (never persisted) → persistence test clears cache between calls.
+ *  - extractable=true key returned → extractable === false checked.
+ *  - AES-128 instead of AES-256 → key length === 256 checked.
+ *  - Wrong usages (e.g. only encrypt) → both encrypt and decrypt in key.usages.
+ *  - isPassphraseSet always false → checked before and after setPassphrase.
+ *  - isUnlocked always false → checked after getOrCreateDataKey + after reset.
+ *  - Concurrent calls generating two different keys → concurrent Promise.all test.
+ *  - Non-string isUnlocked return → strict === false / true checks.
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
@@ -45,10 +43,13 @@ describe('keyManager.getOrCreateDataKey', () => {
     _resetCacheForTesting();
   });
 
-  it('returns a CryptoKey', async () => {
+  // -------------------------------------------------------------------------
+  // Shape and properties of the returned CryptoKey
+  // -------------------------------------------------------------------------
+
+  it('returns a CryptoKey (object, not null)', async () => {
     const key = await getOrCreateDataKey();
     expect(key).toBeDefined();
-    // CryptoKey is a native platform type; check duck-typed properties
     expect(typeof key).toBe('object');
     expect(key).not.toBeNull();
   });
@@ -63,41 +64,40 @@ describe('keyManager.getOrCreateDataKey', () => {
     expect(key.algorithm.name).toBe('AES-GCM');
   });
 
-  it('key supports encrypt and decrypt usages', async () => {
+  it('returns an AES-256 key (256-bit, not 128-bit)', async () => {
+    const key = await getOrCreateDataKey();
+    expect((key.algorithm as AesKeyAlgorithm).length).toBe(256);
+  });
+
+  it('key.usages includes both "encrypt" and "decrypt"', async () => {
     const key = await getOrCreateDataKey();
     expect(key.usages).toContain('encrypt');
     expect(key.usages).toContain('decrypt');
   });
 
-  it('is AES-256 (256-bit key length)', async () => {
+  it('the returned key can actually encrypt and decrypt a payload', async () => {
     const key = await getOrCreateDataKey();
-    // AesKeyAlgorithm exposes `length`
-    expect((key.algorithm as AesKeyAlgorithm).length).toBe(256);
+    const value = { test: 'payload' };
+    const blob = await encryptJson(key, 'k', value);
+    expect(await decryptJson(key, blob)).toEqual(value);
   });
 
   // -------------------------------------------------------------------------
-  // HARDENED persistence test:
-  // We reset the in-memory cache between the two calls so the second call is
-  // FORCED to reload from chrome.storage. A pure in-memory implementation that
-  // never persists will generate a new key on the second call — that key will
-  // be incompatible with the blob encrypted by the first key, so decryption
-  // will throw, failing the test.
+  // Persistence: second call must reload from storage, not return a new key.
+  // MUTATION-KILL: memory-only implementation (generates new key on every first call).
   // -------------------------------------------------------------------------
 
-  it('second call returns the same key (persistence proven: cache cleared between calls)', async () => {
+  it('second call (after cache reset) returns the same key (persistence proven)', async () => {
     const key1 = await getOrCreateDataKey();
     const payload = { secret: 'round-trip-check', id: 'profile-42' };
     const blob = await encryptJson(key1, 'test-key', payload);
 
-    // Clear the in-memory cache — the next call MUST reload from storage,
-    // not use the cached key.
+    // Clear the in-memory cache — next call MUST reload from storage.
+    // A memory-only impl generates a NEW key → decryption fails → test fails.
     _resetCacheForTesting();
 
-    // Second call should retrieve the persisted key, not generate a new one.
-    // A memory-only implementation generates a NEW key here → decryption fails.
     const key2 = await getOrCreateDataKey();
     const decrypted = await decryptJson<typeof payload>(key2, blob);
-
     expect(decrypted).toEqual(payload);
   });
 
@@ -106,7 +106,6 @@ describe('keyManager.getOrCreateDataKey', () => {
     const blob1 = await encryptJson(key1, 'k', { a: 1 });
     const blob2 = await encryptJson(key1, 'k', { b: 2 });
 
-    // Reset the cache — forces reload from storage
     _resetCacheForTesting();
 
     const key2 = await getOrCreateDataKey();
@@ -114,30 +113,94 @@ describe('keyManager.getOrCreateDataKey', () => {
     expect(await decryptJson(key2, blob2)).toEqual({ b: 2 });
   });
 
-  it('generates the key (first call) even when called concurrently', async () => {
-    // Both calls should resolve to a key that decrypts the same blob
+  it('persisted key is still non-extractable after reload from storage', async () => {
+    await getOrCreateDataKey();
+    _resetCacheForTesting();
+    const key2 = await getOrCreateDataKey();
+    expect(key2.extractable).toBe(false);
+  });
+
+  it('persisted key is still AES-256 after reload from storage', async () => {
+    await getOrCreateDataKey();
+    _resetCacheForTesting();
+    const key2 = await getOrCreateDataKey();
+    expect((key2.algorithm as AesKeyAlgorithm).length).toBe(256);
+  });
+
+  it('second call without cache reset returns cached key (same crypto operations work)', async () => {
+    const key1 = await getOrCreateDataKey();
+    const blob = await encryptJson(key1, 'k', { cached: true });
+    // No reset — should use cache
+    const key2 = await getOrCreateDataKey();
+    expect(await decryptJson(key2, blob)).toEqual({ cached: true });
+  });
+
+  // -------------------------------------------------------------------------
+  // Concurrent calls — both must resolve to the same key.
+  // MUTATION-KILL: race condition generates two different keys (second call
+  // hits storage before first call persists, generating a brand-new key).
+  // -------------------------------------------------------------------------
+
+  it('concurrent first calls produce compatible keys (both resolve to same material)', async () => {
+    // Both calls racing from a cold cache must settle on the same key.
     const [key1, key2] = await Promise.all([getOrCreateDataKey(), getOrCreateDataKey()]);
     const blob = await encryptJson(key1, 'k', { concurrent: true });
-    // key2 must be compatible (same underlying key material)
     await expect(decryptJson(key2, blob)).resolves.toEqual({ concurrent: true });
+  });
+
+  it('concurrent calls all return a non-extractable AES-GCM-256 key', async () => {
+    const keys = await Promise.all([
+      getOrCreateDataKey(),
+      getOrCreateDataKey(),
+      getOrCreateDataKey(),
+    ]);
+    for (const k of keys) {
+      expect(k.extractable).toBe(false);
+      expect(k.algorithm.name).toBe('AES-GCM');
+      expect((k.algorithm as AesKeyAlgorithm).length).toBe(256);
+    }
   });
 });
 
+// ---------------------------------------------------------------------------
+// isPassphraseSet
+// ---------------------------------------------------------------------------
+
 describe('keyManager.isPassphraseSet', () => {
   it('returns false when no passphrase has been configured', async () => {
-    const result = await isPassphraseSet();
-    expect(result).toBe(false);
+    expect(await isPassphraseSet()).toBe(false);
   });
 
-  // -------------------------------------------------------------------------
-  // ADDED GAP: isPassphraseSet() returns true after setPassphrase().
-  // -------------------------------------------------------------------------
+  it('return type is strictly boolean false (not falsy 0 / undefined)', async () => {
+    const result = await isPassphraseSet();
+    expect(result).toBe(false);
+    expect(typeof result).toBe('boolean');
+  });
+
   it('returns true after setPassphrase() has been called', async () => {
     expect(await isPassphraseSet()).toBe(false);
     await setPassphrase('test-passphrase-123');
     expect(await isPassphraseSet()).toBe(true);
   }, 35_000);
+
+  it('return type is strictly boolean true after setPassphrase', async () => {
+    await setPassphrase('pass');
+    const result = await isPassphraseSet();
+    expect(typeof result).toBe('boolean');
+    expect(result).toBe(true);
+  }, 20_000);
+
+  it('persists across chrome.storage calls (not just in-memory)', async () => {
+    await setPassphrase('persisted-pass');
+    // Re-read from storage (isPassphraseSet hits chrome.storage each call)
+    expect(await isPassphraseSet()).toBe(true);
+    expect(await isPassphraseSet()).toBe(true);
+  }, 20_000);
 });
+
+// ---------------------------------------------------------------------------
+// isUnlocked
+// ---------------------------------------------------------------------------
 
 describe('keyManager.isUnlocked', () => {
   beforeEach(() => {
@@ -145,25 +208,21 @@ describe('keyManager.isUnlocked', () => {
   });
 
   it('returns false initially (vault not yet unlocked in this session)', () => {
-    // isUnlocked is synchronous — it reflects in-memory session state
+    expect(isUnlocked()).toBe(false);
+  });
+
+  it('return type is strictly boolean (not truthy/falsy)', () => {
     const result = isUnlocked();
+    expect(typeof result).toBe('boolean');
     expect(result).toBe(false);
   });
 
-  // -------------------------------------------------------------------------
-  // ADDED GAP: isUnlocked() returns true after getOrCreateDataKey().
-  // The key manager sets the "unlocked" state when the data key is loaded.
-  // -------------------------------------------------------------------------
   it('returns true after getOrCreateDataKey() has been called', async () => {
     expect(isUnlocked()).toBe(false);
     await getOrCreateDataKey();
     expect(isUnlocked()).toBe(true);
   });
 
-  // -------------------------------------------------------------------------
-  // ADDED GAP: isUnlocked() returns false after _resetCacheForTesting().
-  // This exercises the seam between locked and unlocked states.
-  // -------------------------------------------------------------------------
   it('returns false after _resetCacheForTesting() clears the cache', async () => {
     await getOrCreateDataKey();
     expect(isUnlocked()).toBe(true);
@@ -172,24 +231,28 @@ describe('keyManager.isUnlocked', () => {
     expect(isUnlocked()).toBe(false);
   });
 
-  // -------------------------------------------------------------------------
-  // ADDED GAP: isUnlocked() after a successful unlockWithPassphrase().
-  // Uses passphrase module which independently sets unlock state.
-  // Note: passphrase module manages its own cache; keyManager.isUnlocked
-  // reflects keyManager's own cache (data key). After setPassphrase+unlock,
-  // the passphrase module cache is set; keyManager remains separate.
-  // We test what keyManager.isUnlocked() exposes.
-  // -------------------------------------------------------------------------
-  it('keyManager isUnlocked reflects data-key cache, not passphrase cache', async () => {
-    // Start with clean state
+  it('returns true again after re-loading key post-reset', async () => {
+    await getOrCreateDataKey();
+    _resetCacheForTesting();
     expect(isUnlocked()).toBe(false);
 
-    // Loading the data key sets keyManager's cache → unlocked
+    await getOrCreateDataKey();
+    expect(isUnlocked()).toBe(true);
+  });
+
+  it('isUnlocked reflects data-key cache, not passphrase cache', async () => {
+    // Loading the data key sets keyManager cache → unlocked
     await getOrCreateDataKey();
     expect(isUnlocked()).toBe(true);
 
-    // Resetting keyManager cache → locked again
+    // Resetting only keyManager cache → locked
     _resetCacheForTesting();
     expect(isUnlocked()).toBe(false);
   }, 5_000);
+
+  it('is synchronous (no await needed)', () => {
+    // isUnlocked() must be synchronous — it reads in-memory state only
+    const result = isUnlocked();
+    expect(result).toBe(false);
+  });
 });

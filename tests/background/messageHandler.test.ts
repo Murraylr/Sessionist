@@ -129,6 +129,51 @@ describe('sanitizeError', () => {
     expect(result).toContain('Profile not found');
     expect(result).not.toContain('internal trace here');
   });
+
+  it('UserFacingError message is also capped at 200 chars', () => {
+    // Ensures the truncation applies to UserFacingError too, not only NotImplementedError.
+    const longMsg = 'y'.repeat(250);
+    const err = new UserFacingError(longMsg);
+    const result = sanitizeError(err);
+    expect(result.length).toBeLessThanOrEqual('UserFacingError: '.length + 200);
+  });
+
+  it('exactly 200-char error.message is not truncated; 201-char is (UserFacingError)', () => {
+    // UserFacingError stores message verbatim (no prefix added by constructor).
+    const msg200 = 'a'.repeat(200);
+    const err200 = new UserFacingError(msg200);
+    const result200 = sanitizeError(err200);
+    // The full 200-char message must be present (not truncated at 200 boundary).
+    const prefix = 'UserFacingError: ';
+    expect(result200).toBe(`${prefix}${msg200}`);
+
+    const msg201 = 'b'.repeat(201);
+    const err201 = new UserFacingError(msg201);
+    const result201 = sanitizeError(err201);
+    // A 201-char message must be truncated to 200 chars.
+    const forwarded201 = result201.slice(prefix.length);
+    expect(forwarded201.length).toBe(200);
+  });
+
+  it('plain Error name is included but message is replaced (not absent)', () => {
+    // e.g. "Error: an unexpected error occurred" — includes the name.
+    const err = new Error('some secret payload');
+    const result = sanitizeError(err);
+    expect(result).toContain('Error');
+    expect(result).toContain('an unexpected error occurred');
+    expect(result).not.toContain('some secret payload');
+  });
+
+  it('a 300-char UserFacingError message is truncated to 200 chars after prefix', () => {
+    const longMsg = 'z'.repeat(300);
+    const err = new UserFacingError(longMsg);
+    const result = sanitizeError(err);
+    // prefix "UserFacingError: " + up to 200 chars of message
+    const prefix = 'UserFacingError: ';
+    expect(result.startsWith(prefix)).toBe(true);
+    const forwarded = result.slice(prefix.length);
+    expect(forwarded.length).toBeLessThanOrEqual(200);
+  });
 });
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -251,6 +296,52 @@ describe('backgroundMessageListener — valid message dispatching', () => {
     expect(response.ok).toBe(false);
     // The error may contain "NotImplementedError" but must not contain the origin.
     expect(response.error).not.toContain('secret.bank.com');
+  });
+
+  it('sendResponse is called EXACTLY once on success — kills double-sendResponse mutation', async () => {
+    // Mutation survivor: sendResponse({ ok:true }) called twice.
+    // This test uses a spy directly (not via invoke()) so we can count calls.
+    const sendResponse = vi.fn();
+    const kept = backgroundMessageListener({ type: 'settings/get' }, ownSender(), sendResponse);
+    expect(kept).toBe(true);
+
+    // Wait for the async handler to complete (settings/get is implemented).
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(sendResponse).toHaveBeenCalledTimes(1);
+    // The single call must be a success envelope.
+    expect(sendResponse.mock.calls[0]?.[0]).toMatchObject({ ok: true });
+  });
+
+  it('sendResponse is called EXACTLY once on error — kills double-sendResponse mutation', async () => {
+    // cookies/list is a stub (throws NotImplementedError).
+    const sendResponse = vi.fn();
+    const kept = backgroundMessageListener(
+      { type: 'cookies/list', origin: 'https://x.com' },
+      ownSender(),
+      sendResponse,
+    );
+    expect(kept).toBe(true);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(sendResponse).toHaveBeenCalledTimes(1);
+    // The single call must be a failure envelope.
+    expect(sendResponse.mock.calls[0]?.[0]).toMatchObject({ ok: false });
+  });
+
+  it('sendResponse is NOT called for foreign sender (sendResponse count = 0)', async () => {
+    const sendResponse = vi.fn();
+    backgroundMessageListener({ type: 'settings/get' }, foreignSender(), sendResponse);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sendResponse).toHaveBeenCalledTimes(0);
+  });
+
+  it('sendResponse is NOT called for missing type (sendResponse count = 0)', async () => {
+    const sendResponse = vi.fn();
+    backgroundMessageListener({ payload: 'no-type' }, ownSender(), sendResponse);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sendResponse).toHaveBeenCalledTimes(0);
   });
 });
 

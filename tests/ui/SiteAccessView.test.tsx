@@ -3,6 +3,16 @@
  *
  * Covers: list granted origins, Grant sends permissions/request then refreshes,
  * Revoke sends permissions/revoke.
+ *
+ * Mutation-hardened against:
+ *   M1: permissions/list not called on mount
+ *   M2: Grant button shown when activeOrigin is null (guard removed)
+ *   M3: permissions/request not called with correct origin
+ *   M4: refresh() not called after grant
+ *   M5: permissions/revoke not called with correct origin
+ *   M6: refresh() not called after revoke
+ *   M7: multiple origins — wrong origin passed to revoke
+ *   M8: grantedOrigins not updated in store
  */
 
 import React from 'react';
@@ -42,6 +52,7 @@ describe('SiteAccessView: lists granted origins', () => {
     await waitFor(() => expect(screen.getByText(/No sites granted yet/i)).toBeInTheDocument());
   });
 
+  // M1: permissions/list must be called on mount.
   it('sends permissions/list on mount', async () => {
     const spy = mockSendMessage({ 'permissions/list': () => [] });
     render(<SiteAccessView />);
@@ -49,6 +60,36 @@ describe('SiteAccessView: lists granted origins', () => {
       expect(
         spy.mock.calls.some((c) => (c[0] as { type: string }).type === 'permissions/list'),
       ).toBe(true);
+    });
+  });
+
+  // M8: grantedOrigins must be set in the Zustand store.
+  it('updates the Zustand store with the granted origins list', async () => {
+    mockSendMessage({
+      'permissions/list': () => ['https://stored.com'],
+    });
+    render(<SiteAccessView />);
+    await waitFor(() => expect(useStore.getState().grantedOrigins).toContain('https://stored.com'));
+  });
+
+  it('renders all three origins when three are granted', async () => {
+    mockSendMessage({
+      'permissions/list': () => ['https://a.com', 'https://b.com', 'https://c.com'],
+    });
+    render(<SiteAccessView />);
+    await waitFor(() => expect(screen.getByText('https://a.com')).toBeInTheDocument());
+    expect(screen.getByText('https://b.com')).toBeInTheDocument();
+    expect(screen.getByText('https://c.com')).toBeInTheDocument();
+  });
+
+  it('shows a Revoke button for each granted origin', async () => {
+    mockSendMessage({
+      'permissions/list': () => ['https://one.com', 'https://two.com'],
+    });
+    render(<SiteAccessView />);
+    await waitFor(() => {
+      const revokeBtns = screen.getAllByRole('button', { name: 'Revoke' });
+      expect(revokeBtns).toHaveLength(2);
     });
   });
 });
@@ -66,6 +107,7 @@ describe('SiteAccessView: Grant sends permissions/request', () => {
     );
   });
 
+  // M2: Grant button must NOT appear when activeOrigin is null.
   it('does NOT show Grant button when activeOrigin is null', async () => {
     setOrigin(null);
     mockSendMessage({ 'permissions/list': () => [] });
@@ -74,6 +116,7 @@ describe('SiteAccessView: Grant sends permissions/request', () => {
     expect(screen.queryByRole('button', { name: /Grant this site/i })).not.toBeInTheDocument();
   });
 
+  // M3: origin in message must match activeOrigin.
   it('sends permissions/request with the active origin', async () => {
     const spy = mockSendMessage({
       'permissions/list': () => [],
@@ -92,6 +135,46 @@ describe('SiteAccessView: Grant sends permissions/request', () => {
     });
   });
 
+  // M3: origin field name must be 'origin', not 'url' or 'site'.
+  it('permissions/request message has exact "origin" field', async () => {
+    const spy = mockSendMessage({
+      'permissions/list': () => [],
+      'permissions/request': () => true,
+    });
+    const user = userEvent.setup();
+    render(<SiteAccessView />);
+    await waitFor(() => screen.getByRole('button', { name: /Grant this site/i }));
+    await user.click(screen.getByRole('button', { name: /Grant this site/i }));
+    await waitFor(() => {
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'permissions/request',
+      );
+      const msg = call![0] as Record<string, unknown>;
+      expect(msg.origin).toBe('https://example.com');
+      expect(msg.url).toBeUndefined();
+    });
+  });
+
+  // M3: different activeOrigin must be sent, not hardcoded.
+  it('sends the correct activeOrigin when it is a different site', async () => {
+    useStore.setState({ activeOrigin: 'https://other-site.org' });
+    const spy = mockSendMessage({
+      'permissions/list': () => [],
+      'permissions/request': () => true,
+    });
+    const user = userEvent.setup();
+    render(<SiteAccessView />);
+    await waitFor(() => screen.getByRole('button', { name: /Grant this site/i }));
+    await user.click(screen.getByRole('button', { name: /Grant this site/i }));
+    await waitFor(() => {
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'permissions/request',
+      );
+      expect((call![0] as { origin: string }).origin).toBe('https://other-site.org');
+    });
+  });
+
+  // M4: list must be re-fetched after grant.
   it('refreshes the origins list after granting', async () => {
     const spy = mockSendMessage({
       'permissions/list': () => [],
@@ -110,6 +193,24 @@ describe('SiteAccessView: Grant sends permissions/request', () => {
       ).length;
       expect(listCallsAfter).toBeGreaterThan(listCallsBefore);
     });
+  });
+
+  // M4: after grant and refresh, the newly granted origin should appear in the list.
+  it('shows newly granted origin after grant+refresh', async () => {
+    let listCount = 0;
+    mockSendMessage({
+      'permissions/list': () => {
+        listCount++;
+        // First call (mount): empty. Second call (after grant): show the granted origin.
+        return listCount === 1 ? [] : ['https://example.com'];
+      },
+      'permissions/request': () => true,
+    });
+    const user = userEvent.setup();
+    render(<SiteAccessView />);
+    await waitFor(() => screen.getByRole('button', { name: /Grant this site/i }));
+    await user.click(screen.getByRole('button', { name: /Grant this site/i }));
+    await waitFor(() => expect(screen.getByText('https://example.com')).toBeInTheDocument());
   });
 });
 
@@ -136,6 +237,50 @@ describe('SiteAccessView: Revoke sends permissions/revoke', () => {
     });
   });
 
+  // M5: origin field must be named 'origin', not 'url' or 'site'.
+  it('permissions/revoke message has exact "origin" field', async () => {
+    const spy = mockSendMessage({
+      'permissions/list': () => ['https://test.com'],
+      'permissions/revoke': () => true,
+    });
+    const user = userEvent.setup();
+    render(<SiteAccessView />);
+    await waitFor(() => screen.getByText('https://test.com'));
+    await user.click(screen.getByRole('button', { name: 'Revoke' }));
+    await waitFor(() => {
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'permissions/revoke',
+      );
+      const msg = call![0] as Record<string, unknown>;
+      expect(msg.origin).toBe('https://test.com');
+      expect(msg.url).toBeUndefined();
+    });
+  });
+
+  // M7: when multiple origins are listed, the Revoke button must send the correct one.
+  it('sends the correct origin when multiple are listed', async () => {
+    const spy = mockSendMessage({
+      'permissions/list': () => ['https://keep.com', 'https://remove.com'],
+      'permissions/revoke': () => true,
+    });
+    const user = userEvent.setup();
+    render(<SiteAccessView />);
+    await waitFor(() => screen.getByText('https://remove.com'));
+    // Click the Revoke button next to 'https://remove.com'.
+    const listItems = screen.getAllByRole('listitem');
+    const removeItem = listItems.find((li) => li.textContent?.includes('https://remove.com'));
+    const revokeBtn = removeItem?.querySelector('button');
+    if (!revokeBtn) throw new Error('Revoke button not found for https://remove.com');
+    await user.click(revokeBtn);
+    await waitFor(() => {
+      const call = spy.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === 'permissions/revoke',
+      );
+      expect((call![0] as { origin: string }).origin).toBe('https://remove.com');
+    });
+  });
+
+  // M6: list must be re-fetched after revoke.
   it('refreshes the list after revoking', async () => {
     const spy = mockSendMessage({
       'permissions/list': () => ['https://revoke-me.com'],
@@ -168,5 +313,11 @@ describe('SiteAccessView: privacy copy', () => {
     await waitFor(() =>
       expect(screen.getByText(/only touches sites you explicitly grant/i)).toBeInTheDocument(),
     );
+  });
+
+  it('mentions that access is revocable', async () => {
+    mockSendMessage({ 'permissions/list': () => [] });
+    render(<SiteAccessView />);
+    await waitFor(() => expect(screen.getByText(/revocable/i)).toBeInTheDocument());
   });
 });
