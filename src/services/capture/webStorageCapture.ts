@@ -7,27 +7,34 @@
  */
 
 import type { WebStorageSnapshot } from '@/types/messages';
+import { UserFacingError } from '@/lib/result';
 import { readPageStorage, writePageStorage, clearPageStorage } from './pageScript';
-import { NotImplementedError } from '@/lib/result';
 
-export async function captureWebStorage(_tabId: number): Promise<WebStorageSnapshot> {
-  // TODO: const [{ result }] = await chrome.scripting.executeScript({
-  //   target: { tabId: _tabId }, func: readPageStorage }); return result;
-  void readPageStorage;
-  throw new NotImplementedError('capture/webStorage.captureWebStorage');
+export async function captureWebStorage(tabId: number): Promise<WebStorageSnapshot> {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: readPageStorage,
+  });
+  if (!results.length || results[0].result == null) {
+    throw new UserFacingError('Could not read page storage for this tab');
+  }
+  return results[0].result as WebStorageSnapshot;
 }
 
 export async function applyWebStorage(
-  _tabId: number,
-  _snapshot: WebStorageSnapshot,
+  tabId: number,
+  snapshot: WebStorageSnapshot,
 ): Promise<void> {
-  // TODO: executeScript({ target: { tabId }, func: writePageStorage, args: [snapshot] }).
-  void writePageStorage;
-  throw new NotImplementedError('capture/webStorage.applyWebStorage');
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    func: writePageStorage,
+    args: [snapshot],
+  });
 }
 
-export async function clearWebStorage(_tabId: number): Promise<void> {
-  // TODO: executeScript({ target: { tabId }, func: clearPageStorage }).
-  void clearPageStorage;
-  throw new NotImplementedError('capture/webStorage.clearWebStorage');
+export async function clearWebStorage(tabId: number): Promise<void> {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    func: clearPageStorage,
+  });
 }
