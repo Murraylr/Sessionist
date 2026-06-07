@@ -7,9 +7,7 @@
 import type { Profile } from '@/types/models';
 
 export function exportCurlSnippet(profile: Profile): string {
-  const cookieStr = profile.cookies
-    .map((c) => `${c.name}=${c.value}`)
-    .join('; ');
+  const cookieStr = profile.cookies.map((c) => `${c.name}=${c.value}`).join('; ');
 
   return `curl -b "${cookieStr}" "${profile.origin}"`;
 }

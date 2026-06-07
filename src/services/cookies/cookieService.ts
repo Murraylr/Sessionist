@@ -44,10 +44,7 @@ function isLocked(entry: LockEntry, locked: LockEntry[]): boolean {
   );
 }
 
-function chromeCookieToCookieRecord(
-  c: chrome.cookies.Cookie,
-  locked: LockEntry[],
-): CookieRecord {
+function chromeCookieToCookieRecord(c: chrome.cookies.Cookie, locked: LockEntry[]): CookieRecord {
   const record: CookieRecord = {
     name: c.name,
     value: c.value,

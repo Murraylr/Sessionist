@@ -83,7 +83,8 @@ export async function verifyLicenseKey(licenseKey: string): Promise<Entitlement 
     try {
       pubKey = await crypto.subtle.importKey(
         'raw',
-        rawPubBytes,
+        // as BufferSource: TS 5.7 lib.dom rejects Uint8Array<ArrayBufferLike>.
+        rawPubBytes as BufferSource,
         { name: 'Ed25519' },
         false,
         ['verify'],
@@ -95,7 +96,12 @@ export async function verifyLicenseKey(licenseKey: string): Promise<Entitlement 
     // 8. Verify the Ed25519 signature over the UTF-8 payload bytes (not the base64url string)
     let valid: boolean;
     try {
-      valid = await crypto.subtle.verify('Ed25519', pubKey, sigBytes, payloadBytes);
+      valid = await crypto.subtle.verify(
+        'Ed25519',
+        pubKey,
+        sigBytes as BufferSource,
+        payloadBytes as BufferSource,
+      );
     } catch {
       return null;
     }

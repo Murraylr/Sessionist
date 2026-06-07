@@ -48,9 +48,7 @@ export async function decryptJson<T>(
   // Defensive guard: fail closed with a clear error rather than passing
   // corrupted data to crypto.subtle.decrypt.
   const ctTag = Object.prototype.toString.call(blob.ciphertext);
-  const isBuffer =
-    ctTag === '[object ArrayBuffer]' ||
-    ArrayBuffer.isView(blob.ciphertext);
+  const isBuffer = ctTag === '[object ArrayBuffer]' || ArrayBuffer.isView(blob.ciphertext);
   if (!isBuffer) {
     throw new Error(
       `decryptJson: blob.ciphertext must be an ArrayBuffer or ArrayBufferView, got ${ctTag}`,
@@ -62,7 +60,10 @@ export async function decryptJson<T>(
     );
   }
 
-  const params: AesGcmParams = { name: 'AES-GCM', iv: blob.iv };
+  // `as BufferSource`: TS 5.7's lib.dom types Uint8Array as Uint8Array<ArrayBufferLike>
+  // (ArrayBufferLike includes SharedArrayBuffer), which it rejects for BufferSource.
+  // The IV is always ArrayBuffer-backed at runtime.
+  const params: AesGcmParams = { name: 'AES-GCM', iv: blob.iv as BufferSource };
   if (aad !== undefined) {
     params.additionalData = enc.encode(aad);
   }

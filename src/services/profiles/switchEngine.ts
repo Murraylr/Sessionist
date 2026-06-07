@@ -56,12 +56,7 @@ export async function switchToProfile(profileId: string, tabId: number): Promise
   const activeOrigin = await getTabOrigin(tabId);
 
   // --- Step 1: Take a pre-switch snapshot and PERSIST it (must survive failures) ---
-  const snapshot = await takeSnapshot(
-    activeOrigin,
-    tabId,
-    'pre-switch',
-    profile.domainScope,
-  );
+  const snapshot = await takeSnapshot(activeOrigin, tabId, 'pre-switch', profile.domainScope);
   const snapshotId = snapshot.id;
 
   const results: StoreResult[] = [];
@@ -211,10 +206,7 @@ export async function restoreAdditive(profileId: string, tabId: number): Promise
 // ---------------------------------------------------------------------------
 
 /** Warn if other same-origin tabs are open and could race the switch (§13.6). */
-export async function findConflictingTabs(
-  origin: string,
-  activeTabId: number,
-): Promise<number[]> {
+export async function findConflictingTabs(origin: string, activeTabId: number): Promise<number[]> {
   // Query all tabs and filter by origin match, excluding the active tab.
   const allTabs = await chrome.tabs.query({});
   const conflicting: number[] = [];

@@ -94,9 +94,7 @@ export function validateForPlaywright(cookies: CookieRecord[]): string[] {
   for (const cookie of cookies) {
     // Warn for missing/empty domain.
     if (!cookie.domain) {
-      warnings.push(
-        `Cookie "${cookie.name || '(unnamed)'}" has a missing or empty domain.`,
-      );
+      warnings.push(`Cookie "${cookie.name || '(unnamed)'}" has a missing or empty domain.`);
     }
 
     // Warn for missing/empty name.
@@ -108,9 +106,7 @@ export function validateForPlaywright(cookies: CookieRecord[]): string[] {
 
     // Warn for missing/empty path (Playwright requires a non-empty path).
     if (!cookie.path) {
-      warnings.push(
-        `Cookie "${cookie.name || '(unnamed)'}" has a missing or empty path.`,
-      );
+      warnings.push(`Cookie "${cookie.name || '(unnamed)'}" has a missing or empty path.`);
     }
   }
 

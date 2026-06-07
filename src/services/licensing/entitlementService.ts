@@ -21,7 +21,8 @@ const FREE: Entitlement = { subjectId: 'local', tier: 'free' };
 
 // Worker URL for checkout (configured at build time via WXT_CHECKOUT_WORKER_URL)
 const buildEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
-const CHECKOUT_WORKER_URL = buildEnv?.WXT_CHECKOUT_WORKER_URL ?? 'https://checkout.sessionist.example';
+const CHECKOUT_WORKER_URL =
+  buildEnv?.WXT_CHECKOUT_WORKER_URL ?? 'https://checkout.sessionist.example';
 
 /**
  * Current entitlement, defaulting to free.

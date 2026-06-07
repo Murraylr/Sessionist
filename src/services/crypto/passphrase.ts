@@ -39,7 +39,7 @@ function base64ToBuffer(b64: string): ArrayBuffer {
 }
 
 function uint8ToBase64(u8: Uint8Array): string {
-  return bufferToBase64(u8.buffer);
+  return bufferToBase64(u8.buffer as ArrayBuffer);
 }
 
 function base64ToUint8(b64: string): Uint8Array {
@@ -54,7 +54,7 @@ interface StoredVerifier {
     alg: 'AES-GCM';
     keyId: string;
     ciphertext: string; // base64
-    iv: string;         // base64
+    iv: string; // base64
   };
 }
 
@@ -97,7 +97,8 @@ export async function deriveKeyFromPassphrase(
   return globalThis.crypto.subtle.deriveKey(
     {
       name: 'PBKDF2',
-      salt,
+      // as BufferSource: TS 5.7 lib.dom rejects Uint8Array<ArrayBufferLike> here.
+      salt: salt as BufferSource,
       iterations: PBKDF2_ITERATIONS,
       hash: 'SHA-256',
     },

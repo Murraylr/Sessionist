@@ -74,8 +74,7 @@ export async function captureProfile(opts: CaptureOptions): Promise<Profile> {
   // IndexedDB is always disclosed (§9.2 / §3).
   unsupportedStores.push({
     store: 'indexedDB',
-    reason:
-      'IndexedDB capture is not yet supported. This store is excluded from the profile.',
+    reason: 'IndexedDB capture is not yet supported. This store is excluded from the profile.',
   });
 
   // Non-active origins in domainScope cannot have their web storage captured

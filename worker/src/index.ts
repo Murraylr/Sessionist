@@ -233,10 +233,10 @@ export async function mintLicenseKey(
   payload: LicensePayload,
 ): Promise<string> {
   // Import the PKCS8 private key from standard base64
-  const pkcs8Bytes = Buffer.from(signingKeyPkcs8Base64, 'base64');
+  const pkcs8Bytes = base64ToBytes(signingKeyPkcs8Base64);
   const privateKey = await crypto.subtle.importKey(
     'pkcs8',
-    pkcs8Bytes,
+    pkcs8Bytes as BufferSource,
     { name: 'Ed25519' },
     false,
     ['sign'],
@@ -250,8 +250,8 @@ export async function mintLicenseKey(
   const sigBuffer = await crypto.subtle.sign('Ed25519', privateKey, payloadBytes);
 
   // Encode as base64url (no +, /, or = chars)
-  const payloadB64u = Buffer.from(payloadBytes).toString('base64url');
-  const sigB64u = Buffer.from(new Uint8Array(sigBuffer)).toString('base64url');
+  const payloadB64u = bytesToBase64Url(payloadBytes);
+  const sigB64u = bytesToBase64Url(new Uint8Array(sigBuffer));
 
   return `${payloadB64u}.${sigB64u}`;
 }
@@ -265,4 +265,22 @@ function json(body: unknown, status = 200): Response {
     status,
     headers: { 'content-type': 'application/json' },
   });
+}
+
+/**
+ * Web-standard base64/base64url helpers (atob/btoa are available in the
+ * Cloudflare Workers runtime and in Node — no Node Buffer / nodejs_compat
+ * flag required, keeping the worker portable and tsc-clean under workers-types).
+ */
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }

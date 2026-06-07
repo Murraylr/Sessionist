@@ -15,16 +15,14 @@ export async function captureWebStorage(tabId: number): Promise<WebStorageSnapsh
     target: { tabId },
     func: readPageStorage,
   });
-  if (!results.length || results[0].result == null) {
+  const first = results[0];
+  if (first?.result == null) {
     throw new UserFacingError('Could not read page storage for this tab');
   }
-  return results[0].result as WebStorageSnapshot;
+  return first.result as WebStorageSnapshot;
 }
 
-export async function applyWebStorage(
-  tabId: number,
-  snapshot: WebStorageSnapshot,
-): Promise<void> {
+export async function applyWebStorage(tabId: number, snapshot: WebStorageSnapshot): Promise<void> {
   await chrome.scripting.executeScript({
     target: { tabId },
     func: writePageStorage,
