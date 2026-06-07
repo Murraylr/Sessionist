@@ -14,6 +14,7 @@ import {
   estimateSizeBytes,
 } from '@/services/storage/profileRepository';
 import { getSettings } from '@/services/storage/settingsRepository';
+import { UserFacingError } from '@/lib/result';
 
 export async function listProfiles(): Promise<Profile[]> {
   return repoListProfiles();
@@ -36,7 +37,9 @@ export async function updateProfileMeta(
 ): Promise<Profile> {
   const existing = await repoGetProfile(id);
   if (existing === undefined) {
-    throw new Error(`Profile not found: ${id}`);
+    // UserFacingError so the router forwards a useful message to the UI
+    // (sanitizeError only passes UserFacingError/NotImplementedError messages).
+    throw new UserFacingError(`Profile not found: ${id}`);
   }
   const updated: Profile = {
     ...existing,
