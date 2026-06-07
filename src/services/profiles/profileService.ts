@@ -6,28 +6,49 @@
  */
 
 import type { Profile } from '@/types/models';
-import { NotImplementedError } from '@/lib/result';
+import {
+  listProfiles as repoListProfiles,
+  getProfile as repoGetProfile,
+  saveProfile as repoSaveProfile,
+  deleteProfile as repoDeleteProfile,
+  estimateSizeBytes,
+} from '@/services/storage/profileRepository';
+import { getSettings } from '@/services/storage/settingsRepository';
 
 export async function listProfiles(): Promise<Profile[]> {
-  throw new NotImplementedError('profiles/profileService.listProfiles');
+  return repoListProfiles();
 }
 
-export async function saveCapturedProfile(_profile: Profile): Promise<Profile> {
-  throw new NotImplementedError('profiles/profileService.saveCapturedProfile');
+export async function saveCapturedProfile(profile: Profile): Promise<Profile> {
+  const sizeBytes = estimateSizeBytes(profile);
+  const profileWithSize: Profile = { ...profile, sizeBytes };
+  await repoSaveProfile(profileWithSize);
+  return profileWithSize;
 }
 
-export async function deleteProfile(_id: string): Promise<void> {
-  throw new NotImplementedError('profiles/profileService.deleteProfile');
+export async function deleteProfile(id: string): Promise<void> {
+  await repoDeleteProfile(id);
 }
 
 export async function updateProfileMeta(
-  _id: string,
-  _meta: Partial<Pick<Profile, 'name' | 'projectId' | 'environment' | 'tags'>>,
+  id: string,
+  meta: Partial<Pick<Profile, 'name' | 'projectId' | 'environment' | 'tags'>>,
 ): Promise<Profile> {
-  throw new NotImplementedError('profiles/profileService.updateProfileMeta');
+  const existing = await repoGetProfile(id);
+  if (existing === undefined) {
+    throw new Error(`Profile not found: ${id}`);
+  }
+  const updated: Profile = {
+    ...existing,
+    ...meta,
+    updatedAt: new Date().toISOString(),
+  };
+  await repoSaveProfile(updated);
+  return updated;
 }
 
 /** Whether saving another profile should trigger the upsell (not block it). */
 export async function shouldPromptUpsell(): Promise<boolean> {
-  throw new NotImplementedError('profiles/profileService.shouldPromptUpsell');
+  const [profiles, settings] = await Promise.all([repoListProfiles(), getSettings()]);
+  return profiles.length >= settings.freeProfileLimit;
 }
