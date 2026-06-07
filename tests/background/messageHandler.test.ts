@@ -369,9 +369,13 @@ describe('backgroundMessageListener — chrome.runtime.sendMessage integration',
     expect(response.value.theme).toBe('system');
   });
 
-  it('stub request surfaced as error envelope through sendMessage', async () => {
+  it('a failing request is surfaced as an error envelope through sendMessage', async () => {
+    // Force a genuine service failure (cookies/list → chrome.cookies.getAll throws)
+    // and confirm it round-trips as { ok:false, error } rather than rejecting.
+    control.setFailure({ cookieGetAll: true });
     const response = (await chrome.runtime.sendMessage({
-      type: 'profiles/list',
+      type: 'cookies/list',
+      origin: 'https://example.com',
     })) as { ok: boolean; error: string };
     expect(response.ok).toBe(false);
     expect(typeof response.error).toBe('string');
