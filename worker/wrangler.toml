@@ -1,0 +1,16 @@
+name = "sessionist-checkout"
+main = "src/index.ts"
+compatibility_date = "2024-11-27"
+
+# Secrets (set via `wrangler secret put`), never committed:
+#   STRIPE_SECRET_KEY        — Stripe API key
+#   STRIPE_WEBHOOK_SECRET    — verifies checkout.session.completed webhooks
+#   LICENSE_SIGNING_KEY      — Ed25519 private key (PKCS#8, base64) for minting
+#
+# The matching Ed25519 *public* key is baked into the extension build as
+# WXT_LICENSE_PUBLIC_KEY so license keys verify offline (PRD §13.8).
+
+[vars]
+PRO_PRICE_ID = "price_replace_me"
+SUCCESS_URL = "https://sessionist.example/thanks"
+CANCEL_URL = "https://sessionist.example/cancel"
