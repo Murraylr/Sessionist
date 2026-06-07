@@ -93,8 +93,9 @@ async function createCheckoutSession(request: Request, env: Env): Promise<Respon
 
     const session = (await stripeRes.json()) as { id: string; url: string };
     return json({ checkoutUrl: session.url });
-  } catch (err) {
-    return json({ error: 'internal_error', message: String(err) }, 500);
+  } catch {
+    // Do not surface internal exception details to the caller (defense in depth).
+    return json({ error: 'internal_error' }, 500);
   }
 }
 

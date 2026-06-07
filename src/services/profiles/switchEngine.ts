@@ -22,7 +22,7 @@
 import type { SwitchResult, StoreResult } from '@/types/models';
 import { getProfile } from '@/services/storage/profileRepository';
 import { takeSnapshot } from '@/services/profiles/snapshotService';
-import { listCookies, setCookie, deleteAllForSite } from '@/services/cookies/cookieService';
+import { setCookie, deleteAllForSite } from '@/services/cookies/cookieService';
 import { clearWebStorage, applyWebStorage } from '@/services/capture/webStorageCapture';
 import { UserFacingError } from '@/lib/result';
 
