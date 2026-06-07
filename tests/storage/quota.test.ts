@@ -9,6 +9,7 @@ import {
   estimateSizeBytes,
   quotaStatus,
   saveProfile,
+  getProfile,
   PROFILE_WARN_BYTES,
   PROFILE_MAX_BYTES,
 } from '@/services/storage/profileRepository';
@@ -75,11 +76,12 @@ describe('saveProfile quota gate (PRD §13.4)', () => {
     );
   });
 
-  it('does NOT reject a warn-level profile on quota grounds (only over-cap is refused)', async () => {
-    // A warn-level profile passes the quota gate; it then hits the (unimplemented)
-    // persistence path. So it must NOT throw UserFacingError (the quota error).
-    await expect(saveProfile(profileOfBytes(PROFILE_WARN_BYTES + 1000))).rejects.not.toBeInstanceOf(
-      UserFacingError,
-    );
+  it('saves a warn-level profile successfully (warn surfaces a UI warning but never blocks the save)', async () => {
+    // CONTRACTS §11 / PRD §13.4: only 'over' is refused; 'warn' saves normally.
+    const warnProfile = profileOfBytes(PROFILE_WARN_BYTES + 1000);
+    await expect(saveProfile(warnProfile)).resolves.toBeUndefined();
+    // And it round-trips out of storage (it really was persisted).
+    const loaded = await getProfile(warnProfile.id);
+    expect(loaded?.id).toBe(warnProfile.id);
   });
 });
