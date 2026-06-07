@@ -52,7 +52,14 @@ const handlers: Handlers = {
 
   // --- Profiles ---
   'profiles/list': () => profiles.listProfiles(),
-  'profiles/capture': (req) => capture.captureProfile({ name: req.name, tabId: req.tabId }),
+  'profiles/capture': async (req) => {
+    // Capture builds the Profile; persist it as a side-effect so it is
+    // immediately retrievable via profiles/list, export/*, and switch by id.
+    // Return the captured profile itself (the caller's source of truth).
+    const profile = await capture.captureProfile({ name: req.name, tabId: req.tabId });
+    await profiles.saveCapturedProfile(profile);
+    return profile;
+  },
   'profiles/switch': (req) => switchEngine.switchToProfile(req.profileId, req.tabId),
   'profiles/restore': (req) => switchEngine.restoreAdditive(req.profileId, req.tabId),
   'profiles/delete': (req) => profiles.deleteProfile(req.profileId),

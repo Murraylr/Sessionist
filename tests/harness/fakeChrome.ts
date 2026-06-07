@@ -157,8 +157,20 @@ function urlMatchesCookie(url: string, cookie: FakeCookie): boolean {
   return domainOk && pathOk && secureOk;
 }
 
+/**
+ * Real Chrome always represents a cookie partition key as an object
+ * (`{ topLevelSite }`), while Sessionist's CookieRecord model carries it as the
+ * bare `topLevelSite` string. A faithful fake must treat `'x'` and
+ * `{ topLevelSite: 'x' }` as the SAME partition, otherwise a remove() built from
+ * the string model can never match an object-stored cookie (and vice-versa).
+ */
+function partitionTopLevelSite(p: FakeCookie['partitionKey']): string | null {
+  if (p == null) return null;
+  return typeof p === 'string' ? p : (p.topLevelSite ?? null);
+}
+
 function partitionEq(a: FakeCookie['partitionKey'], b: FakeCookie['partitionKey']): boolean {
-  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  return partitionTopLevelSite(a) === partitionTopLevelSite(b);
 }
 
 // --------------------------------------------------------------------------
